@@ -14,7 +14,7 @@ public interface ILyricsProvider
 
 /// <summary>
 /// 基于令牌(搜索结果条目)的提供者基类。LyricsKit 的 _LyricsProvider 移植版。
-/// 搜索失败返回空流，单个候选获取失败只跳过该项。
+/// 单个候选获取失败不影响其他候选，临时网络故障由聚合层统一判断是否重试。
 /// </summary>
 public abstract class LyricsProviderBase<TToken> : ILyricsProvider
 {
@@ -33,11 +33,7 @@ public abstract class LyricsProviderBase<TToken> : ILyricsProvider
         {
             tokens = await SearchAsync(request, ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
-        {
-            yield break;
-        }
-        catch
+        catch (Exception e) when (!LyricsHttp.IsTransient(e, ct))
         {
             // 单个提供者搜索失败不应阻断整体搜索，静默结束
             yield break;
@@ -48,6 +44,7 @@ public abstract class LyricsProviderBase<TToken> : ILyricsProvider
             .Select(t => FetchAsync(t, ct))
             .ToList();
 
+        Exception? transient = null;
         foreach (var task in fetchTasks)
         {
             Lyrics? lyrics = null;
@@ -55,9 +52,9 @@ public abstract class LyricsProviderBase<TToken> : ILyricsProvider
             {
                 lyrics = await task.ConfigureAwait(false);
             }
-            catch
+            catch (Exception e)
             {
-                // 单个候选失败则跳过
+                if (LyricsHttp.IsTransient(e, ct)) transient = e;
             }
             if (lyrics is null) continue;
 
@@ -65,12 +62,18 @@ public abstract class LyricsProviderBase<TToken> : ILyricsProvider
             lyrics.Metadata.Request = request;
             yield return lyrics;
         }
+        if (transient is not null) throw transient;
     }
 }
 
 /// <summary>提供者共用的 HttpClient (连接复用)</summary>
 public static class LyricsHttp
 {
+    internal static bool IsTransient(Exception error, CancellationToken ct) =>
+        !ct.IsCancellationRequested && error is OperationCanceledException or TimeoutException
+            or HttpRequestException { StatusCode: null or HttpStatusCode.RequestTimeout
+                or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout };
+
     public static readonly HttpClient Client = new(new HttpClientHandler
     {
         AutomaticDecompression = DecompressionMethods.All,

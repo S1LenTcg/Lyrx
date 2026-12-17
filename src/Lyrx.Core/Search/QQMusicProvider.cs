@@ -29,8 +29,14 @@ public sealed partial class QQMusicProvider : LyricsProviderBase<QQMusicProvider
     protected override async Task<IReadOnlyList<SongToken>> SearchAsync(LyricsSearchRequest request, CancellationToken ct)
     {
         var tokens = new List<SongToken>();
-        foreach (var result in await Task.WhenAll(SearchSmartboxAsync(request, ct), SearchMusicuAsync(request, ct)).ConfigureAwait(false))
-            tokens.AddRange(result);
+        Exception? transient = null;
+        var searches = new[] { SearchSmartboxAsync(request, ct), SearchMusicuAsync(request, ct) };
+        foreach (var search in searches)
+        {
+            try { tokens.AddRange(await search.ConfigureAwait(false)); }
+            catch (Exception e) when (LyricsHttp.IsTransient(e, ct)) { transient = e; }
+        }
+        if (tokens.Count == 0 && transient is not null) throw transient;
         return tokens;
     }
 
@@ -44,7 +50,7 @@ public sealed partial class QQMusicProvider : LyricsProviderBase<QQMusicProvider
                 .Select(i => new SongToken(i.Id, i.Mid, i.Name, [i.Singer]))
                 .ToList() ?? [];
         }
-        catch
+        catch (Exception e) when (!LyricsHttp.IsTransient(e, ct))
         {
             return [];
         }
@@ -79,7 +85,7 @@ public sealed partial class QQMusicProvider : LyricsProviderBase<QQMusicProvider
                     i.Mid, i.Name, i.Singer?.Select(s => s.Name).ToList() ?? []))
                 .ToList();
         }
-        catch
+        catch (Exception e) when (!LyricsHttp.IsTransient(e, ct))
         {
             return [];
         }

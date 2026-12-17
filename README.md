@@ -8,13 +8,15 @@ Lyrx 是一款面向 Windows 和 Android 的双语歌词伴侣。在常用的播
 | --- | --- | --- |
 | Windows 1.0.1 正式版 | Windows 10 2004 及以上或 Windows 11 · x64 | [便携版 ZIP](https://github.com/S1LenTcg/Lyrx/releases/download/v1.0.1/Lyrx-Windows-x64.zip) |
 | Android 1.0.3 正式版 | Android 8.0 及以上 · arm64 | [正式版 APK](https://github.com/S1LenTcg/Lyrx/releases/download/v1.0.0/Lyrx-Android-arm64.apk) |
-| Android 1.1.0 Beta 1 | Android 8.0 及以上 · arm64 | [查看公测说明与下载](https://github.com/S1LenTcg/Lyrx/releases/tag/v1.1.0-beta.1) |
+| Android 1.1.0 Beta 1 · Fix 5 | Android 8.0 及以上 · arm64 | [查看公测说明与下载](https://github.com/S1LenTcg/Lyrx/releases/tag/v1.1.0-beta.1-fix.5) |
 
 **Windows** 用户请完整解压 ZIP，运行 `Lyrx.exe`。**Android** 用户安装 APK 后，请按应用提示开启「通知使用权」，再回到播放器开始播放。[查看所有版本](https://github.com/S1LenTcg/Lyrx/releases)
 
 ## Android 公测新功能 · 悬浮歌词
 
-切到其他应用后也能看歌词。安装 Android 1.1.0 Beta 1，打开 **设置 → 悬浮歌词 → 启用悬浮歌词**，按提示允许 Lyrx 显示在其他应用上层。
+**Fix 5** 修复了网易云音乐切歌后状态栏歌词可能整首消失的问题。智能吸附在切换页面时会平滑移动，减少微信切换标签页、进入朋友圈和快速切换应用时的跳动。
+
+安装 Android 公测版后，打开 **设置 → 悬浮歌词 → 启用悬浮歌词**，按提示允许 Lyrx 显示在其他应用上层。
 
 | 显示模式 | 使用方式 |
 | --- | --- |
@@ -24,7 +26,7 @@ Lyrx 是一款面向 Windows 和 Android 的双语歌词伴侣。在常用的播
 
 只有智能吸附需要额外开启无障碍服务，用于识别标题栏、搜索框和按钮的位置。自由悬浮和状态栏歌词无需此权限。
 
-> **公测提示**　智能吸附的自动切换和长句滚动已通过离线测试，尚未完成真机验收。临时切到状态栏歌词时可能遮挡页面内容，可在智能吸附设置中关闭「空间不足时使用状态栏歌词」。
+> **公测提示**　智能吸附已在 Redmi K70 Ultra 上测试。部分应用启动时暂时无法提供窗口位置，歌词可能短暂隐藏。如果状态栏歌词遮挡页面内容，可在智能吸附设置中关闭「空间不足时使用状态栏歌词」。
 
 [查看 Android 使用指南](android/README.md) · [反馈适配问题](https://github.com/S1LenTcg/Lyrx/issues/new)
 

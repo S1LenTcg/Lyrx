@@ -18,6 +18,7 @@ internal sealed class StatusBarLyricsOverlay
     private DateTimeOffset? _lineStart;
     private StatusBarLine? _line;
     private readonly Java.Lang.Runnable _swap;
+    private readonly Java.Lang.Runnable _expire;
     private double _elapsed;
     private bool _fading;
 
@@ -27,6 +28,12 @@ internal sealed class StatusBarLyricsOverlay
         _windows = _context.GetSystemService(Context.WindowService)!.JavaCast<IWindowManager>();
         _view = new StatusBarLyricsView(_context);
         _swap = new Java.Lang.Runnable(FinishFade);
+        _expire = new Java.Lang.Runnable(() =>
+        {
+            if (_line is not null) return;
+            try { Hide(); }
+            catch (Exception ex) { AndroidLog.Write($"[desktop-lyrics] 无法移除状态栏歌词: {ex}"); }
+        });
         _layout = new WindowManagerLayoutParams(
             ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent,
             WindowManagerTypes.ApplicationOverlay,
@@ -71,7 +78,8 @@ internal sealed class StatusBarLyricsOverlay
             _layout.Width = placement.Width;
             _view.ApplyStyle(style);
         }
-        var fade = _attached && _line?.Text != line.Text && ValueAnimator.AreAnimatorsEnabled();
+        if (_attached && _line is null) _view.RemoveCallbacks(_expire);
+        var fade = _attached && _line != null && _line.Text != line.Text && ValueAnimator.AreAnimatorsEnabled();
         _lineStart = state.LineStartedAt;
         _line = line;
         _elapsed = 0;
@@ -85,11 +93,14 @@ internal sealed class StatusBarLyricsOverlay
             return;
         }
         _view.SetLine(line);
+        _view.Visibility = ViewStates.Visible;
         if (!_attached)
         {
             _windows.AddView(_view, _layout);
             _attached = true;
         }
+        if (LyrxApp.Instance.NowPlaying.TimingDiagnostics)
+            AndroidLog.Write("[status-lyrics] 已显示歌词");
     }
 
     private void FinishFade()
@@ -102,19 +113,40 @@ internal sealed class StatusBarLyricsOverlay
 
     internal void UpdateProgress(double seconds)
     {
-        if (!_attached) return;
+        if (!_attached || _line is null) return;
         _elapsed = seconds;
         if (!_fading) _view.UpdateProgress(seconds);
+    }
+
+    // Keep the window through short pauses, intros and track changes. Never let
+    // a pending crossfade put the previous song's text back on screen.
+    internal void Suspend()
+    {
+        if (!_attached || _line is null) return;
+        _view.Visibility = ViewStates.Invisible;
+        ClearLine();
+        _view.SetLine(new StatusBarLine("", 0));
+        _view.PostDelayed(_expire, 30_000);
+        if (LyrxApp.Instance.NowPlaying.TimingDiagnostics)
+            AndroidLog.Write("[status-lyrics] 已清空歌词，等待下一句");
+    }
+
+    private void ClearLine()
+    {
+        _line = null;
+        _lineStart = null;
+        _view.RemoveCallbacks(_swap);
+        _fading = false;
+        _view.Animate()?.Cancel();
+        _view.Alpha = 1f;
     }
 
     internal void Hide()
     {
         if (!_attached) return;
         _attached = false;
-        _view.RemoveCallbacks(_swap);
-        _fading = false;
-        _view.Animate()?.Cancel();
-        _view.Alpha = 1f;
+        _view.RemoveCallbacks(_expire);
+        ClearLine();
         _windows.RemoveViewImmediate(_view);
     }
 }

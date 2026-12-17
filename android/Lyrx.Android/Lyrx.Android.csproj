@@ -9,8 +9,8 @@
     <RootNamespace>Musebase.Android</RootNamespace>
     <AssemblyName>Lyrx.Android</AssemblyName>
     <ApplicationId>app.lyrx.android</ApplicationId>
-    <ApplicationVersion>5</ApplicationVersion>
-    <ApplicationDisplayVersion>1.1.0-beta.1</ApplicationDisplayVersion>
+    <ApplicationVersion>10</ApplicationVersion>
+    <ApplicationDisplayVersion>1.1.0-beta.1-fix.5</ApplicationDisplayVersion>
     <ApplicationTitle>Lyrx</ApplicationTitle>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidStoreUncompressedFileExtensions>$(AndroidStoreUncompressedFileExtensions);.ttf;.otf</AndroidStoreUncompressedFileExtensions>

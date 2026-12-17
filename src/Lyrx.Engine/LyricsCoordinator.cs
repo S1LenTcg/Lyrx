@@ -267,7 +267,10 @@ public sealed class LyricsCoordinator : IDisposable
 
         // 1) 缓存命中就跳过网络搜索；若目标为中文且旧缓存尚无译文、尚未用当前歌词源集合验证过，
         //    先暂存作离线回退，仅重新检索一次；用户手动选择/编辑或本身为中文歌词则直接命中缓存。
-        if (Cache?.Get(track.Title, track.Artist) is { } cached)
+        Lyrics? cached = null;
+        try { cached = Cache?.Get(track.Title, track.Artist); }
+        catch (Exception e) { Log?.Invoke($"[cache] 读取失败，继续搜索: {e.Message}"); }
+        if (cached is not null && (cached.HasDisplayableLine() || cached.Metadata.IsManualSelection))
         {
             var isUserEdited = string.Equals(cached.Metadata.ServiceName, "用户编辑", StringComparison.Ordinal);
             var isUserManaged = isUserEdited || cached.Metadata.IsManualSelection;
@@ -328,7 +331,7 @@ public sealed class LyricsCoordinator : IDisposable
             yielding = result is { Pending: true, Lyrics: null } && CanShareTranslation;
             if (yielding) _yieldRetryMs = Math.Clamp(result.RetryAfterMs, 1000, 5000);
 
-            if (result.Lyrics is { } remote)
+            if (result.Lyrics is { } remote && remote.HasDisplayableLine())
             {
                 SetCurrentLyrics(remote, trackKey);
                 _lastLineIndex = int.MinValue;
@@ -430,6 +433,9 @@ public sealed class LyricsCoordinator : IDisposable
                 }
             }
 
+            // Cancellation can complete while awaiting translation, after the next song
+            // has already cleared CurrentLyrics. Do not publish NotFound for the old one.
+            if (cts.IsCancellationRequested) return;
             if (CurrentLyrics is null)
             {
                 RaiseStatus(new LyricsStatus(LyricsStatusKind.NotFound, track.ToString()));
@@ -637,6 +643,7 @@ public sealed class LyricsCoordinator : IDisposable
     /// </summary>
     private async Task TranslateAsync(Lyrics lyrics, CancellationToken ct, bool persistAfter = false)
     {
+        if (ct.IsCancellationRequested || !ReferenceEquals(CurrentLyrics, lyrics)) return;
         // 目标=简体中文且整首歌词本身就是中文时，不走机器翻译（避免中文翻中文加标点/改写）。
         var isTargetSimplifiedZh = TargetLanguage.Equals("ZH", StringComparison.OrdinalIgnoreCase)
             || TargetLanguage.StartsWith("ZH-HANS", StringComparison.OrdinalIgnoreCase)
@@ -668,12 +675,13 @@ public sealed class LyricsCoordinator : IDisposable
             var changed = await service.EnsureTranslatedAsync(
                 lyrics, TargetLanguage, ct, stats,
                 preserveDefaultTranslation: TargetIsChinese,
-                onBatchTranslated: () =>
+                onBatchTranslated: () => _dispatcher.Post(() =>
                 {
-                    if (!ReferenceEquals(CurrentLyrics, lyrics)) return;
+                    if (ct.IsCancellationRequested || !ReferenceEquals(CurrentLyrics, lyrics)) return;
                     _lastLineIndex = int.MinValue;
                     TranslationStatusChanged?.Invoke(CurrentTranslationStatus);
-                });
+                }));
+            if (ct.IsCancellationRequested || !ReferenceEquals(CurrentLyrics, lyrics)) return;
             Log?.Invoke($"[translation] 引擎={service.EngineId} 目标={TargetLanguage} 需要={stats.LinesNeeded} 缓存={stats.CacheHits} 变更={changed}");
             if (changed > 0 && ReferenceEquals(CurrentLyrics, lyrics))
             {
@@ -808,7 +816,7 @@ public sealed class LyricsCoordinator : IDisposable
 
             var result = await remoteCache.GetAsync(track.Title, track.Artist, ct);
             if (ct.IsCancellationRequested || !ReferenceEquals(CurrentLyrics, current)) return false;
-            if (result.Lyrics is not { } shared || !result.HasLanguage(TargetLangLower)) continue;
+            if (result.Lyrics is not { } shared || !shared.HasDisplayableLine() || !result.HasLanguage(TargetLangLower)) continue;
 
             SetCurrentLyrics(shared, CurrentLyricsTrackKey);
             _lastLineIndex = int.MinValue; // 带着已补上的译文重新发布

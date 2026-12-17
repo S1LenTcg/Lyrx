@@ -45,8 +45,9 @@ public sealed class LyricsSearchService
         var channel = Channel.CreateUnbounded<Lyrics>();
         var seen = new HashSet<string>();
         var seenLock = new object();
+        var retry = new List<(ILyricsProvider Provider, LyricsSearchRequest Request)>();
 
-        async Task ProcessAsync(ILyricsProvider provider, LyricsSearchRequest req)
+        async Task ProcessAsync(ILyricsProvider provider, LyricsSearchRequest req, bool firstAttempt)
         {
             var sw = diagnostics is null ? null : Stopwatch.StartNew();
             var hit = false;
@@ -54,6 +55,8 @@ public sealed class LyricsSearchService
             {
                 await foreach (var lyrics in provider.GetLyricsAsync(req, ct).ConfigureAwait(false))
                 {
+                    // A placeholder must not consume the same token as a later usable result.
+                    if (!lyrics.HasDisplayableLine()) continue;
                     if (!hit)
                     {
                         hit = true; // 去重之前判定 —— 记录提供者确实产出了结果这一事实本身
@@ -64,9 +67,12 @@ public sealed class LyricsSearchService
                     if (fresh) await channel.Writer.WriteAsync(lyrics, ct).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException)
+            catch (Exception e)
             {
-                // 取消时静默处理
+                if (firstAttempt && LyricsHttp.IsTransient(e, ct))
+                {
+                    lock (seenLock) retry.Add((provider, req));
+                }
             }
             finally
             {
@@ -74,16 +80,27 @@ public sealed class LyricsSearchService
             }
         }
 
-        var workers = (from provider in _providers
-                       from req in requests
-                       select ProcessAsync(provider, req)).ToArray();
+        async Task RunAsync()
+        {
+            try
+            {
+                await Task.WhenAll(from provider in _providers
+                                   from req in requests
+                                   select ProcessAsync(provider, req, true)).ConfigureAwait(false);
+                // A real miss is final. Retry only failed requests once, and only
+                // if no other source already delivered usable lyrics.
+                if (seen.Count == 0 && retry.Count > 0)
+                {
+                    await Task.Delay(1500, ct).ConfigureAwait(false);
+                    await Task.WhenAll(retry.Select(pair =>
+                        ProcessAsync(pair.Provider, pair.Request, false))).ConfigureAwait(false);
+                }
+                channel.Writer.TryComplete();
+            }
+            catch (Exception e) { channel.Writer.TryComplete(e); }
+        }
 
-        _ = Task.WhenAll(workers).ContinueWith(
-            _ => channel.Writer.TryComplete(),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        _ = RunAsync();
         await foreach (var lyrics in channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             yield return lyrics;
     }

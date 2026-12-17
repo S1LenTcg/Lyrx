@@ -10,7 +10,7 @@ using Musebase.Android.UI;
 namespace Musebase.Android.Services;
 
 internal sealed record DesktopLyricsPage(int WindowId, Rect Bounds, int HeaderBottom,
-    IReadOnlyList<AnchorObstacle> Obstacles, bool HasHeader);
+    IReadOnlyList<AnchorObstacle> Obstacles, bool HasHeader, bool IsolatedWindow);
 
 [Service(Name = "app.lyrx.android.DesktopLyricsAccessibilityService", Exported = true,
     Permission = "android.permission.BIND_ACCESSIBILITY_SERVICE")]
@@ -25,7 +25,8 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
     private Java.Lang.Runnable? _pending;
     private long _lastPageRead;
     private long? _windowBurstStarted;
-    private bool _retryingMissingPage;
+    private int _missingReads;
+    private readonly AnchorWindowTransition _transition = new();
 
     internal static bool IsConnected => _instance is not null;
     internal static DesktopLyricsPage? Page { get; private set; }
@@ -62,7 +63,11 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
         ScheduleRead(windowChanged);
     }
 
-    public override void OnInterrupt() => Invalidate();
+    public override void OnInterrupt()
+    {
+        Invalidate();
+        ScheduleRead();
+    }
 
     public override void OnDestroy()
     {
@@ -116,7 +121,8 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
     {
         RemovePendingRead();
         _windowBurstStarted = null;
-        _retryingMissingPage = false;
+        _missingReads = 0;
+        _transition.Reset();
     }
 
     private void RemovePendingRead()
@@ -130,24 +136,37 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
     private void ReadAndPublish()
     {
         DesktopLyricsPage? page;
+        bool transient;
         try
         {
-            page = ReadPage();
+            page = ReadPage(out transient, out var sliding);
+            if (sliding)
+            {
+                // Keep the last stable layout, including its current lyric progress.
+                // Android need not send another event when the animation finishes.
+                _missingReads = 0;
+                ScheduleRead(windowChanged: false);
+                return;
+            }
         }
         catch (Java.Lang.RuntimeException)
         {
             // The active window may disappear before Android returns its root.
             page = null;
+            transient = true;
         }
 
-        if (page is null && Page is not null && !_retryingMissingPage)
+        // A static screen may deliver no further events after the first read.
+        // Only retry missing window data, never an intentionally excluded page.
+        if (transient && _missingReads < 2)
         {
-            _retryingMissingPage = true;
-            ScheduleRead();
-            return;
+            _missingReads++;
+            ScheduleRead(windowChanged: false);
+            if (Page is not null) return;
         }
-
-        _retryingMissingPage = false;
+        else _missingReads = 0;
+        if (page is null && global::Android.Util.Log.IsLoggable("LyrxAnchor", global::Android.Util.LogPriority.Debug))
+            global::Android.Util.Log.Debug("LyrxAnchor", $"no page transient={transient} missing={_missingReads}");
         Publish(page);
     }
 
@@ -164,6 +183,7 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
             && SameBounds(page.Bounds, previous.Bounds)
             && page.HeaderBottom == previous.HeaderBottom
             && page.HasHeader == previous.HasHeader
+            && page.IsolatedWindow == previous.IsolatedWindow
             && page.Obstacles.SequenceEqual(previous.Obstacles))
         {
             return;
@@ -176,8 +196,10 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
     private static bool SameBounds(Rect a, Rect b) =>
         a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
 
-    private DesktopLyricsPage? ReadPage()
+    private DesktopLyricsPage? ReadPage(out bool transient, out bool sliding)
     {
+        transient = true;
+        sliding = false;
         var windows = Windows;
         try
         {
@@ -185,15 +207,50 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
                 item.Type == AccessibilityWindowType.Application && item.IsActive);
             using var root = window?.Root;
             var owner = root?.PackageName?.ToString();
-            if (root is null || string.IsNullOrEmpty(owner) || owner == PackageName
+            if (root is null || string.IsNullOrEmpty(owner)) return null;
+            transient = false;
+            if (owner == PackageName
                 || owner is "com.miui.securitycenter" or "com.android.permissioncontroller"
                     or "com.google.android.permissioncontroller" or "com.android.systemui") return null;
             using var bounds = new Rect();
             window!.GetBoundsInScreen(bounds);
-            if (bounds.IsEmpty) return null;
+            if (bounds.IsEmpty)
+            {
+                transient = true;
+                return null;
+            }
+
+            var display = Resources?.DisplayMetrics;
+            if (display != null && _transition.ShouldDefer(bounds.Left, bounds.Top, bounds.Width(),
+                    bounds.Height(), display.WidthPixels, display.HeightPixels, window.Id))
+            {
+                sliding = true;
+                if (global::Android.Util.Log.IsLoggable("LyrxAnchor", global::Android.Util.LogPriority.Debug))
+                    global::Android.Util.Log.Debug("LyrxAnchor", $"defer bounds={bounds}");
+                return null;
+            }
+
+            bool isolated = false;
+            if (bounds.Left > 0 && bounds.Top > 0)
+            {
+                var child = new AnchorObstacle(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+                isolated = !window.IsInPictureInPictureMode
+                    && windows!.Count(w => w.Type == AccessibilityWindowType.Application) == 1;
+                using var behind = new Rect();
+                foreach (var candidate in windows!)
+                {
+                    if (candidate.Type != AccessibilityWindowType.Application || candidate.Layer >= window.Layer)
+                        continue;
+                    candidate.GetBoundsInScreen(behind);
+                    if (!LyricsAnchor.IsCenteredDialog(child,
+                            new(behind.Left, behind.Top, behind.Right, behind.Bottom))) continue;
+                    using var background = candidate.Root;
+                    if (background?.PackageName?.ToString() == owner) return null;
+                }
+            }
 
             var obstacles = new List<AnchorObstacle>();
-            var headerBottom = FindObstacles(root, bounds, obstacles);
+            var headerBottom = FindObstacles(root, bounds, obstacles, out var bodyTop);
             obstacles.Sort((a, b) => a.Top.CompareTo(b.Top));
             var hasHeader = headerBottom > bounds.Top;
             if (!hasHeader)
@@ -204,12 +261,13 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
                 {
                     // A centered modal can be the only visible subtree, with no
                     // geometry for the controls behind its transparent backdrop.
-                    if (obstacles.Count > 0 && obstacles[0].Top > bounds.Top + UiHelpers.Dp(this, 180))
+                    if (bodyTop is null && obstacles.Count > 0 && obstacles[0].Top > bounds.Top + UiHelpers.Dp(this, 180))
                         return null;
                     headerBottom = bounds.Top + GetStatusBarHeight() + UiHelpers.Dp(this, 52);
+                    if (bodyTop is { } start) headerBottom = Math.Max(headerBottom, start);
                 }
             }
-            return new DesktopLyricsPage(window.Id, new Rect(bounds), headerBottom, obstacles, hasHeader);
+            return new DesktopLyricsPage(window.Id, new Rect(bounds), headerBottom, obstacles, hasHeader, isolated);
         }
         finally
         {
@@ -240,8 +298,9 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
         return packageName.Contains("launcher", StringComparison.OrdinalIgnoreCase);
     }
 
-    private int FindObstacles(AccessibilityNodeInfo root, Rect window, List<AnchorObstacle> obstacles)
+    private int FindObstacles(AccessibilityNodeInfo root, Rect window, List<AnchorObstacle> obstacles, out int? bodyTop)
     {
+        bodyTop = null;
         var headerBottom = window.Top;
         var headerBand = window.Top + UiHelpers.Dp(this, 136);
         var headerMaxHeight = UiHelpers.Dp(this, 148);
@@ -284,6 +343,9 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
                     // Visible list rows occupy space, but must never move the fixed header.
                     // Stop at the row instead of walking its entire icon/text subtree.
                     var scroll = IsScrollContainer(node, kind) && bounds.Height() > headerMaxHeight;
+                    if (scroll && LyricsAnchor.IsPageBody(bounds.Left - window.Left, bounds.Top - window.Top,
+                            bounds.Width(), bounds.Height(), window.Width(), window.Height(), headerMaxBottom - window.Top))
+                        bodyTop = Math.Min(bodyTop ?? bounds.Top, bounds.Top);
                     if (inList && !scroll && (bounds.Height() <= headerMaxHeight || childCount == 0))
                     {
                         Block();
@@ -295,6 +357,11 @@ public sealed class DesktopLyricsAccessibilityService : AccessibilityService
                         && bounds.Bottom <= headerMaxBottom;
                     var compactControl = bounds.Height() <= compactMaxHeight
                         && (node.Clickable || kind.EndsWith("TextView", StringComparison.Ordinal));
+                    // Custom renderers may expose the top labels as generic leaf views.
+                    if (kind == "android.view.View" && depth > 0 && childCount == 0
+                        && bounds.Top < headerBand && bounds.Height() <= compactMaxHeight
+                        && !compactControl && bounds.Width() < window.Width())
+                        Block();
                     var foregroundText = bounds.Height() <= headerMaxHeight
                         && (kind.EndsWith("EditText", StringComparison.Ordinal)
                             || kind.EndsWith("TextView", StringComparison.Ordinal)

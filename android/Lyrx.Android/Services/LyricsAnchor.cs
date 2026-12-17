@@ -9,6 +9,74 @@ internal enum SmartStage { Hidden, Bilingual, Original, Compact, StatusBar }
 
 internal readonly record struct SmartPlacement(SmartStage Stage, int X, int Y, int Width, int Height);
 
+internal readonly record struct AnchorMotion(float From, int DurationMs, bool Reveal)
+{
+    internal static AnchorMotion Plan(float currentY, SmartPlacement target, SmartArea area,
+        IReadOnlyList<AnchorObstacle> obstacles, bool enabled)
+    {
+        var (stage, x, y, width, height) = target;
+        var distance = Math.Abs(currentY - y) / area.Density;
+        if (!enabled || distance < 2 || stage == SmartStage.Hidden)
+            return new(y, 0, false);
+
+        int gap = (int)MathF.Round(4 * area.Density);
+        var top = Math.Min(currentY, y);
+        var bottom = Math.Max(currentY, y) + height;
+        // The destination can be above the toolbar too. Never slide through it
+        // or draw across the new page's controls, even on a window change.
+        var clear = stage != SmartStage.StatusBar && top >= area.Top && bottom <= area.Limit
+            && (top >= area.Header + gap || bottom <= area.Header)
+            && !obstacles.Any(rect => rect.Overlaps(x, width, gap)
+                && rect.Bottom + gap > top && rect.Top - gap < bottom);
+        if (clear)
+            return new(currentY, (int)Math.Clamp(165 + distance * .8f, 170, 280), false);
+
+        // Reveal inside the safe destination, from the direction of travel.
+        var inset = Math.Min(12 * area.Density, height * .24f);
+        return new(Math.Clamp(currentY, y - inset, y + inset), 200, true);
+    }
+}
+
+// Accessibility reports intermediate, translated activity bounds during a slide.
+// Clipping those frames to the display can shrink a full-width lyric to a sliver.
+internal sealed class AnchorWindowTransition
+{
+    private int _deferred;
+    private (int Window, int Left, int Top, int Width, int Height) _lastFrame;
+
+    internal bool ShouldDefer(int left, int top, int width, int height, int screenWidth, int screenHeight,
+        int windowId = 0)
+    {
+        // WeChat's return animation on HyperOS rounds a 1220px window to 1219px.
+        const int tolerance = 2;
+        var fullWidth = screenWidth > 0 && Math.Abs(width - screenWidth) <= tolerance;
+        var fullHeight = screenHeight > 0 && height >= screenHeight - tolerance;
+        var shifted = Math.Abs(left) > tolerance ||
+            (Math.Abs(top) > tolerance && Math.Abs(height - screenHeight) <= tolerance);
+        // HyperOS scales the incoming activity as it slides in. A partially
+        // off-screen frame can retain the display's aspect ratio but not its size.
+        var overEdge = left < 0 || top < 0 || left + width > screenWidth || top + height > screenHeight;
+        var scaledSlide = screenWidth > 0 && screenHeight > 0 && width > 0 && height > 0
+            && overEdge && Math.Abs(width - height * (double)screenWidth / screenHeight) <= tolerance;
+        if (!shifted || (!scaledSlide && !(fullWidth && fullHeight)))
+        {
+            Reset();
+            return false;
+        }
+
+        // During rapid switching there may be no stable read between two apps.
+        // Only repeated samples of the same offset window count as stationary.
+        var frame = (windowId, left, top, width, height);
+        if (_lastFrame != frame) _deferred = 0;
+        _lastFrame = frame;
+        if (_deferred >= 3) return false;
+        _deferred++;
+        return true;
+    }
+
+    internal void Reset() => _deferred = 0;
+}
+
 // All coordinates are screen pixels. Measure the actual Android font and padding for
 // each candidate; the selected profile is temporary and never edits saved settings.
 internal sealed record SmartArea(int Left, int Top, int Right, int Bottom,
@@ -58,6 +126,33 @@ internal sealed record SmartArea(int Left, int Top, int Right, int Bottom,
 
 internal static class LyricsAnchor
 {
+    // A touch-modal dialog can be the only application window exposed by
+    // accessibility. Require precise centering on both axes in this case.
+    internal static bool IsIsolatedDialog(AnchorObstacle child, AnchorObstacle content, int tolerance) =>
+        IsCenteredDialog(child, content)
+        && Math.Abs((child.Left - content.Left) - (content.Right - child.Right)) <= tolerance
+        && Math.Abs((child.Top - content.Top) - (content.Bottom - child.Bottom)) <= tolerance;
+
+    // A centered child window over the same app is a dialog, not a new page
+    // to anchor inside. Compare with the parent, not the physical display.
+    internal static bool IsCenteredDialog(AnchorObstacle child, AnchorObstacle parent)
+    {
+        var width = parent.Right - parent.Left;
+        var height = parent.Bottom - parent.Top;
+        var left = child.Left - parent.Left;
+        var right = parent.Right - child.Right;
+        return width > 0 && height > 0 && left >= width * .05 && right >= width * .05
+            && Math.Abs(left - right) <= width * .05
+            && child.Top - parent.Top >= height * .1 && parent.Bottom - child.Bottom >= height * .1;
+    }
+
+    // A wide scroll surface starting near the top identifies the page body even
+    // when a custom UI exposes no toolbar and only a single button far below it.
+    internal static bool IsPageBody(int left, int top, int width, int height,
+        int windowWidth, int windowHeight, int headerLimit) =>
+        top >= 0 && top <= headerLimit && left >= 0 && left + width <= windowWidth
+        && width >= windowWidth * .8 && height >= windowHeight * .6;
+
     internal static int? Place(IReadOnlyList<AnchorObstacle> obstacles, int x, int width,
         int top, int header, int limit, int gap, int height, int maxDrop, int? previous, bool hasHeader)
     {

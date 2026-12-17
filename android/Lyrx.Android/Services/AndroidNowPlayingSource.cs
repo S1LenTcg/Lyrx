@@ -46,6 +46,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     private bool _monitoring;
 
     private PlaybackSample? _sample;
+    private NetEasePlaybackClock? _netEaseClock;
     private string? _lastTrackIdentity;
     private long _diagLastUpdateTime = -1;
     private long _diagLastReportedMs = -1;
@@ -345,6 +346,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
                 }
                 _activeController = picked;
                 _sample = null;
+                _netEaseClock = picked?.PackageName == "com.netease.cloudmusic" ? new() : null;
                 if (_activeController is not null)
                 {
                     try { _activeController.RegisterCallback(_controllerCallback, _handler); } catch { }
@@ -434,7 +436,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
                 if (state is not null)
                 {
                     var previous = TrackIdentity(nextTrack) == _lastTrackIdentity ? _sample : null;
-                    nextSample = ReadSample(state, previous, SystemClock.ElapsedRealtime());
+                    nextSample = ReadSample(state, previous, nextTrack, SystemClock.ElapsedRealtime());
                 }
             }
             catch
@@ -465,14 +467,25 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     private static string? TrackIdentity(TrackInfo? track) => track is null
         ? null : $"{track.SourceAppId}|{track.Title}|{track.Artist}";
 
-    private static PlaybackSample ReadSample(PlaybackState state, PlaybackSample? previous, long now)
+    private PlaybackSample ReadSample(PlaybackState state, PlaybackSample? previous, TrackInfo? track, long now)
     {
         var position = state.Position;
         var reportedTime = state.LastPositionUpdateTime;
         var speed = float.IsFinite(state.PlaybackSpeed) && state.PlaybackSpeed > 0.05f
             ? state.PlaybackSpeed : 1f;
         var clock = now;
-        if (reportedTime > 0 && reportedTime <= now)
+        if (_netEaseClock is { } netEase && track is not null)
+        {
+            var estimating = netEase.Estimating;
+            (position, clock) = netEase.Observe(track.Title, position, reportedTime,
+                state.State == PlaybackStateCode.Playing, speed, now, (long?)track.Duration?.TotalMilliseconds,
+                track.Artist);
+            if (TimingDiagnostics && estimating != netEase.Estimating)
+                AndroidLog.Write(netEase.Estimating
+                    ? "[media] 网易云进度缺失或沿用旧曲目，启用本地计时"
+                    : "[media] 网易云进度已恢复");
+        }
+        else if (reportedTime > 0 && reportedTime <= now)
             clock = reportedTime;
         else if (previous is { } prior && prior.PositionMs == position
             && prior.State == state.State && prior.Speed == speed)

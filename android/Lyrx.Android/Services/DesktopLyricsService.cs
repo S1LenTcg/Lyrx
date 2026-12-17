@@ -121,6 +121,7 @@ public sealed class DesktopLyricsService : Service
                 _started = true;
                 App.NowPlaying.ReconnectNotificationListener();
                 App.Coordinator.StateChanged += Refresh;
+                App.Coordinator.StatusChanged += LogLyricsStatus;
                 App.Coordinator.LineProgressChanged += UpdateProgress;
                 App.ActivityVisibilityChanged += RefreshCurrentState;
                 App.DesktopLyricsPositionLockedChanged += OnPositionLockChanged;
@@ -179,6 +180,7 @@ public sealed class DesktopLyricsService : Service
             _screenReceiver = null;
         }
         App.Coordinator.StateChanged -= Refresh;
+        App.Coordinator.StatusChanged -= LogLyricsStatus;
         App.Coordinator.LineProgressChanged -= UpdateProgress;
         App.ActivityVisibilityChanged -= RefreshCurrentState;
         App.DesktopLyricsPositionLockedChanged -= OnPositionLockChanged;
@@ -211,6 +213,12 @@ public sealed class DesktopLyricsService : Service
         _statusBar = null;
         try { strip?.Hide(); }
         catch (Exception ex) { AndroidLog.Write($"[desktop-lyrics] 无法移除状态栏歌词: {ex}"); }
+    }
+
+    private static void LogLyricsStatus(LyricsStatus status)
+    {
+        if (App.NowPlaying.TimingDiagnostics && App.Settings.StatusBarLyrics)
+            AndroidLog.Write($"[status-lyrics] 歌词状态={status.Kind} 播放中={App.NowPlaying.IsPlaying}");
     }
 
     private void UpdateProgress(double elapsed)
@@ -270,15 +278,18 @@ public sealed class DesktopLyricsService : Service
             var original = state.LineContent?.Trim();
             var hideInLandscape = settings.StatusBarLyrics
                 ? settings.StatusBarStyle.HideInLandscape : settings.DesktopStyle.HideInLandscape;
-            if (!settings.DesktopLyricsEnabled || !_screenOn || App.HasVisibleActivity
-                || (hideInLandscape
-                    && Resources?.Configuration?.Orientation == global::Android.Content.Res.Orientation.Landscape)
-                || !state.IsPlaying || string.IsNullOrEmpty(original)
+            var canShow = settings.DesktopLyricsEnabled && _screenOn && !App.HasVisibleActivity
+                && !(hideInLandscape
+                    && Resources?.Configuration?.Orientation == global::Android.Content.Res.Orientation.Landscape);
+            if (!canShow || !state.IsPlaying || string.IsNullOrEmpty(original)
                 || App.Coordinator.LyricsFor(App.NowPlaying.CurrentTrack) is null)
             {
+                if (_overlay is not null && global::Android.Util.Log.IsLoggable("LyrxAnchor", global::Android.Util.LogPriority.Debug))
+                    global::Android.Util.Log.Debug("LyrxAnchor", $"suspend allowed={canShow} playing={state.IsPlaying} empty={string.IsNullOrEmpty(original)}");
                 DesktopLyricsAccessibilityService.Observe(false);
                 _overlay?.Hide();
-                _statusBar?.Hide();
+                if (canShow && settings.StatusBarLyrics) _statusBar?.Suspend();
+                else _statusBar?.Hide();
                 return;
             }
 

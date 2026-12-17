@@ -20,7 +20,7 @@ internal sealed class DesktopLyricsOverlay
 {
     private const WindowManagerFlags BaseWindowFlags = WindowManagerFlags.NotFocusable | WindowManagerFlags.NotTouchModal;
 
-    private static readonly ITimeInterpolator AnchorInterpolator = new PathInterpolator(0.2f, 0f, 0f, 1f);
+    private static readonly ITimeInterpolator AnchorInterpolator = new PathInterpolator(0.25f, 0.1f, 0.25f, 1f);
 
     private readonly Context _context;
     private readonly AndroidAppSettings _settings;
@@ -52,6 +52,10 @@ internal sealed class DesktopLyricsOverlay
     private int _startY;
     private int? _anchorTargetY;
     private int? _anchorWindowId;
+    private readonly ValueAnimator _anchorAnimator = ValueAnimator.OfFloat(0f, 1f)!;
+    private AnchorMotion _motion;
+    private float _motionAlpha;
+    private bool _traceMotion;
     private (bool AutoAnchor, bool Capsule, string FontSize)? _lastAppearance;
     private string? _renderedOriginal;
     private Action? _pendingFrame;
@@ -121,6 +125,8 @@ internal sealed class DesktopLyricsOverlay
         _panel.Touch += OnLyricsTouch;
         _panel.LongClick += (_, e) => e.Handled = ShowMenu();
         _finishLineFade = new Java.Lang.Runnable(FinishLineFade);
+        _anchorAnimator.SetInterpolator(AnchorInterpolator);
+        _anchorAnimator.Update += (_, _) => ApplyAnchorFrame(_anchorAnimator.AnimatedFraction);
     }
 
     internal static float TouchThroughAlpha(Context context) => OperatingSystem.IsAndroidVersionAtLeast(31)
@@ -284,6 +290,16 @@ internal sealed class DesktopLyricsOverlay
             using var bounds = metrics.Bounds;
             using var insets = metrics.WindowInsets.GetInsetsIgnoringVisibility(
                 WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
+            if (page.IsolatedWindow)
+            {
+                var content = new AnchorObstacle(bounds.Left + insets.Left, bounds.Top + insets.Top,
+                    bounds.Right - insets.Right, bounds.Bottom - insets.Bottom);
+                var child = new AnchorObstacle(area.Left, area.Top, area.Right, area.Bottom);
+                var dialog = LyricsAnchor.IsIsolatedDialog(child, content, Dp(2));
+                if (global::Android.Util.Log.IsLoggable("LyrxAnchor", LogPriority.Debug))
+                    global::Android.Util.Log.Debug("LyrxAnchor", $"isolated bounds={area} content={content} dialog={dialog}");
+                if (dialog) return false;
+            }
             atScreenTop = area.Top <= bounds.Top + insets.Top;
             if (!area.Intersect(bounds.Left + insets.Left, bounds.Top + insets.Top,
                     bounds.Right - insets.Right, bounds.Bottom - insets.Bottom))
@@ -300,7 +316,6 @@ internal sealed class DesktopLyricsOverlay
 
         var gap = Dp(4);
         SetAnchorMode(true);
-        var start = Math.Max(area.Top, page.HeaderBottom) + gap;
         var limit = Math.Min(area.Bottom - gap, page.Bounds.Top + (int)(page.Bounds.Height() * .44));
         var sameWindow = _anchorWindowId == page.WindowId;
         var resourcesForWindow = _context.Resources!;
@@ -347,6 +362,8 @@ internal sealed class DesktopLyricsOverlay
             sameWindow && _stage != SmartStage.StatusBar ? _anchorTargetY : null,
             !string.IsNullOrWhiteSpace(translation), fallback, Measure);
         var (stage, x, y, width, height) = placement;
+        if (global::Android.Util.Log.IsLoggable("LyrxAnchor", LogPriority.Debug))
+            global::Android.Util.Log.Debug("LyrxAnchor", $"place stage={stage} x={x} y={y} w={width} height={height}");
         if (stage == SmartStage.Hidden) return false;
         var changedStage = _stage != stage;
         _stage = stage;
@@ -376,41 +393,49 @@ internal sealed class DesktopLyricsOverlay
         if (frameChanged)
             _windows.UpdateViewLayout(_host, _layout);
 
-        if (sameWindow && _anchorTargetY == y && Math.Abs(y - _panel.TranslationY) < 0.5f)
-            return true;
-
-        var deltaY = Math.Abs(y - _panel.TranslationY);
-        var travelTop = (int)Math.Floor(Math.Min(y, _panel.TranslationY));
-        var travelBottom = (int)Math.Ceiling(Math.Max(y, _panel.TranslationY)) + height;
-        var canSlide = !changedStage && stage != SmartStage.StatusBar && travelTop >= start && travelBottom <= limit
-            && !page.Obstacles.Any(rect => rect.Overlaps(x, width, gap)
-                && rect.Bottom + gap > travelTop && rect.Top - gap < travelBottom);
-        if (sameWindow && _anchorTargetY == y && canSlide) return true;
-
-        _anchorTargetY = y;
         _anchorWindowId = page.WindowId;
-        if (sameWindow && deltaY >= Dp(2) && canSlide)
+        var motion = AnchorMotion.Plan(_panel.TranslationY, placement, layoutArea,
+            page.Obstacles, ValueAnimator.AreAnimatorsEnabled());
+        // A line change or a second accessibility snapshot must not restart an
+        // in-flight move. Recheck a slide if a new obstacle appears in its path.
+        if (_anchorTargetY == y && !frameChanged && !changedStage
+            && (_motion.Reveal || !motion.Reveal)) return true;
+
+        _anchorAnimator.Cancel();
+        _anchorTargetY = y;
+        _motion = motion;
+        _motionAlpha = motion.Reveal ? Math.Min(.65f, _panel.Alpha) : _panel.Alpha;
+        _traceMotion = motion.DurationMs > 0 &&
+            global::Android.Util.Log.IsLoggable("LyrxAnchor", LogPriority.Debug);
+        if (motion.DurationMs > 0)
         {
-            _panel.Animate()?.Cancel();
-            _panel.Animate()?
-                .TranslationY(y)
-                .SetDuration(180)
-                .SetInterpolator(AnchorInterpolator)
-                .Start();
+            using var clip = motion.Reveal ? new Rect(0, y, width, y + height) : null;
+            _host.ClipBounds = clip;
+            _anchorAnimator.SetDuration(motion.DurationMs);
+            _anchorAnimator.Start();
         }
-        else
-        {
-            _panel.Animate()?.Cancel();
-            _panel.TranslationY = y;
-        }
+        else ApplyAnchorFrame(1f);
         return true;
+    }
+
+    private void ApplyAnchorFrame(float fraction)
+    {
+        if (_anchorTargetY is not { } y) return;
+        _panel.TranslationY = _motion.From + (y - _motion.From) * fraction;
+        _panel.Alpha = _motionAlpha + (1f - _motionAlpha) * fraction;
+        if (fraction >= 1f) _host.ClipBounds = null;
+        if (_traceMotion)
+            global::Android.Util.Log.Debug("LyrxAnchor",
+                $"move y={_panel.TranslationY:F1} to={y} reveal={_motion.Reveal} done={fraction >= 1f}");
     }
 
     private void CancelAnchorAnimation()
     {
+        _anchorAnimator.Cancel();
         _anchorTargetY = null;
         _anchorWindowId = null;
-        _panel.Animate()?.Cancel();
+        _host.ClipBounds = null;
+        _panel.Alpha = 1f;
     }
 
     private void SetAnchorMode(bool autoAnchored)
@@ -458,6 +483,8 @@ internal sealed class DesktopLyricsOverlay
 
     public void Hide()
     {
+        if (_attached && global::Android.Util.Log.IsLoggable("LyrxAnchor", LogPriority.Debug))
+            global::Android.Util.Log.Debug("LyrxAnchor", "hide");
         CancelAnchorAnimation();
         CancelLineFade();
         _renderedOriginal = null;

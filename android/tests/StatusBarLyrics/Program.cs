@@ -160,6 +160,93 @@ Check(!Load(JsonSerializer.Serialize(profile, json)).SmartStatusBarFallback);
 Check(profile.SmartFallbackFor(true, false) == null);
 Console.WriteLine("PASS: five smart stages, K70 Ultra layouts, automatic recovery and independent status preferences");
 
+// Actual WeChat Discover <-> Moments window rectangles on the K70 Ultra.
+// The window slides in from the right, then the old page slides back from the left.
+var transition = new AnchorWindowTransition();
+var weChat = area with { Header = 273, HasHeader = false };
+var stable = weChat.Choose([], null, true, status, Height);
+Check(stable.X == 142 && stable.Y == 283 && stable.Width == 936);
+foreach (var (left, right) in new[] { (610, 1830), (-246, 973), (822, 2042), (-269, 950) })
+{
+    var clipped = weChat with { Left = Math.Max(0, left), Right = Math.Min(1220, right) };
+    Check(clipped.Choose([], stable.Y, true, status, Height) != stable);
+    Check(transition.ShouldDefer(left, 0, right - left, 2712, 1220, 2712));
+    Check(!transition.ShouldDefer(0, 0, 1220, 2712, 1220, 2712));
+    Check(weChat.Choose([], stable.Y, true, status, Height) == stable);
+}
+// App launches on HyperOS also scale the incoming window. These are real frames
+// from Clock, Calculator, Compass, NetEase and Browser, including their final few pixels.
+foreach (var (left, top, right, bottom) in new[]
+    { (29, 18, 1233, 2694), (206, 96, 1340, 2616), (100, 55, 1271, 2657),
+      (643, 136, 1741, 2576), (4, 3, 1221, 2709), (10, 7, 1224, 2705) })
+{
+    Check(transition.ShouldDefer(left, top, right - left, bottom - top, 1220, 2712));
+    Check(!transition.ShouldDefer(0, 0, 1220, 2712, 1220, 2712));
+}
+Check(!transition.ShouldDefer(207, 1207, 805, 654, 1220, 2712)); // Baidu dialog
+var parentWindow = new AnchorObstacle(0, 0, 1220, 2712);
+Check(LyricsAnchor.IsCenteredDialog(new(241, 696, 979, 2101), parentWindow)); // Xiaomi Store
+Check(LyricsAnchor.IsCenteredDialog(new(207, 1207, 1012, 1861), parentWindow)); // Baidu
+Check(!LyricsAnchor.IsCenteredDialog(new(610, 0, 1220, 2712), parentWindow));
+Check(!LyricsAnchor.IsCenteredDialog(new(20, 300, 740, 1500), parentWindow));
+Check(!LyricsAnchor.IsCenteredDialog(parentWindow, parentWindow));
+var appContent = new AnchorObstacle(0, 138, 1220, 2660);
+Check(LyricsAnchor.IsIsolatedDialog(new(241, 696, 979, 2101), appContent, 5));
+Check(!LyricsAnchor.IsIsolatedDialog(new(241, 696, 979, 2101), parentWindow, 5));
+Check(!LyricsAnchor.IsIsolatedDialog(new(241, 450, 979, 1855), appContent, 5));
+Check(!LyricsAnchor.IsIsolatedDialog(new(610, 138, 1220, 2660), appContent, 5));
+Check(!transition.ShouldDefer(61, 136, 1098, 2440, 1220, 2712)); // fully on-screen
+Check(LyricsAnchor.IsPageBody(0, 277, 1220, 2435, 1220, 2712, 468));
+Check(!LyricsAnchor.IsPageBody(207, 1207, 805, 654, 1220, 2712, 468));
+Check(!LyricsAnchor.IsPageBody(0, 833, 1220, 1879, 1220, 2712, 468));
+Check(!LyricsAnchor.IsPageBody(0, 277, 610, 2435, 1220, 2712, 468));
+var weatherArea = area with { Header = 277, HasHeader = false };
+AnchorObstacle[] weatherControls = [new(94, 278, 289, 345), new(65, 833, 313, 952)];
+Check(weatherArea.Choose(weatherControls, null, true, status, Height)
+    == new SmartPlacement(SmartStage.Bilingual, 142, 355, 936, 138));
+Console.WriteLine("PASS: scaled app switches, weather scroll body, labels and modal bounds");
+
+// The overlay moves from its actual on-screen position, even when an earlier
+// animation hasn't reached the old target yet.
+var openArea = area with { Header = 138, HasHeader = false };
+var clockTarget = new SmartPlacement(SmartStage.Bilingual, 142, 402, 936, 133);
+var slide = AnchorMotion.Plan(148, clockTarget, openArea, [], true);
+Check(!slide.Reveal && slide.From == 148 && slide.DurationMs is >= 170 and <= 280);
+var reverse = AnchorMotion.Plan(278.5f, expanded, openArea, [], true);
+Check(!reverse.Reveal && reverse.From == 278.5f && reverse.DurationMs < slide.DurationMs);
+Check(AnchorMotion.Plan(148, clockTarget, openArea, [], false) == new AnchorMotion(402, 0, false));
+Check(AnchorMotion.Plan(398, clockTarget, openArea, [], true).DurationMs == 0);
+Check(AnchorMotion.Plan(402, clockTarget, openArea, [], true).DurationMs == 0);
+Check(AnchorMotion.Plan(148, default, openArea, [], true).DurationMs == 0);
+var blocked = AnchorMotion.Plan(148, clockTarget, openArea, [new(145, 295, 950, 360)], true);
+Check(blocked.Reveal && blocked.From is > 370 and < 402 && blocked.DurationMs == 200);
+Check(AnchorMotion.Plan(148, clockTarget, openArea, [new(0, 295, 110, 360)], true) == slide);
+Check(AnchorMotion.Plan(148, clockTarget, openArea with { Header = 392 }, [], true).Reveal);
+var backToStrip = AnchorMotion.Plan(402, dense, area, feed, true);
+Check(backToStrip.Reveal && backToStrip.From > dense.Y && backToStrip.From <= dense.Y + dense.Height / 4);
+Check(AnchorMotion.Plan(1150, expanded, openArea, [], true).Reveal);
+Console.WriteLine("PASS: anchor motion, interrupted travel, blocked paths, fallback and disabled animations");
+// Genuine split screen, floating windows, and persistent offsets must still settle.
+Check(!transition.ShouldDefer(610, 0, 610, 2712, 1220, 2712));
+Check(!transition.ShouldDefer(0, 1300, 1220, 1412, 1220, 2712));
+Check(!transition.ShouldDefer(100, 350, 800, 1350, 1220, 2712));
+Check(transition.ShouldDefer(0, 800, 1220, 2712, 1220, 2712));
+transition.Reset();
+for (var i = 0; i < 3; i++) Check(transition.ShouldDefer(822, 0, 1220, 2712, 1220, 2712));
+Check(!transition.ShouldDefer(822, 0, 1220, 2712, 1220, 2712));
+Check(!transition.ShouldDefer(822, 0, 1220, 2712, 1220, 2712));
+// At ~550 ms per launch, consecutive apps can supply the very same scaled
+// bounds. No intermediate frame should spend the next window's retry budget.
+for (var id = 1; id <= 21; id++)
+{
+    for (var sample = 0; sample < 3; sample++)
+        Check(transition.ShouldDefer(1159, 136, 1098, 2440, 1220, 2712, id));
+}
+foreach (var x in new[] { 1044, 1044, 1205, 1205, 1159, 1159, 800, 800, 745, 745 })
+    Check(transition.ShouldDefer(x, 136, 1098, 2440, 1220, 2712, 21));
+Check(!transition.ShouldDefer(0, 0, 1220, 2712, 1220, 2712, 21));
+Console.WriteLine("PASS: WeChat Moments entry and return, split screen, floating windows and bounded rechecks");
+
 // Switching widths while a line plays must preserve elapsed time, including after a seek.
 Check(StatusBarLine.Original(state) == line);
 Check(StatusBarTimeline.LineTranslation(0, 8, 500, false) == 0);

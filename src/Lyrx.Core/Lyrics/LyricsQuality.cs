@@ -7,6 +7,9 @@ namespace Musebase.Core;
 /// </summary>
 public static class LyricsQuality
 {
+    public static bool HasDisplayableLine(this Lyrics lyrics) =>
+        lyrics.Lines.Any(line => line.Enabled && !string.IsNullOrWhiteSpace(line.Content));
+
     private const double ArtistWeight = 0.45;
     private const double TitleWeight = 0.40;
     private const double DurationWeight = 0.15;

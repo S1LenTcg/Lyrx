@@ -115,7 +115,9 @@ public sealed class LyricsTranslationService
             IReadOnlyList<string?> translated;
             try
             {
-                translated = await _translator.TranslateAsync(batchTexts, targetLang, ct).ConfigureAwait(false);
+                // Resume on the caller's context before mutating the lines read by the UI.
+                translated = await _translator.TranslateAsync(batchTexts, targetLang, ct);
+                ct.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException)
             {

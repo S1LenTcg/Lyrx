@@ -1,0 +1,82 @@
+namespace Musebase.Android.Services;
+
+// Metadata and PlaybackState arrive independently. Keep the raw sample separate
+// from the local clock so polling the same stale state cannot undo a track change.
+internal sealed class NetEasePlaybackClock
+{
+    private string? _title;
+    private string? _artist;
+    private (long Position, long Clock)? _lastReport;
+    private long _position = -1;
+    private long _clock;
+    private float _speed;
+    private bool _playing;
+    private bool _awaitingNewTrackPosition;
+
+    internal bool Estimating { get; private set; }
+
+    internal (long Position, long Clock) Observe(string title, long position, long timestamp,
+        bool playing, float speed, long now, long? durationMs = null, string? artist = null)
+    {
+        // A late artist tag is metadata completion, but two known artists can
+        // have different recordings of the same title.
+        var hasArtist = !string.IsNullOrWhiteSpace(artist);
+        var changed = _title != null && (!string.Equals(_title, title, StringComparison.OrdinalIgnoreCase)
+            || (hasArtist && _artist != null && !string.Equals(_artist, artist, StringComparison.OrdinalIgnoreCase)));
+        var reportedClock = timestamp > 0 && timestamp <= now ? timestamp : now;
+        var samePosition = _lastReport?.Position == position;
+        // A session may extrapolate the previous song's position on every read.
+        // Only reject that timeline during handover, never on ordinary seeks.
+        var handover = changed || _awaitingNewTrackPosition;
+        var oldTimeline = handover && _lastReport is { } prior &&
+            prior.Position > 1500 && reportedClock >= prior.Clock &&
+            Math.Abs(position - prior.Position - (reportedClock - prior.Clock) * (double)_speed) <= 250;
+        // The old position may already be clamped to the new (shorter) duration.
+        var atEnd = handover && playing && durationMs > 0 && position >= durationMs;
+        var stale = handover && (samePosition || oldTimeline || atEnd);
+        var elapsed = _playing ? Math.Max(0, now - _clock) : 0;
+        var current = _position < 0 ? -1 : _position + (long)(elapsed * (double)_speed);
+
+        // A single-track loop may only publish a new zero sample at each start.
+        // An unchanged timestamp is just a poll, even after the duration expires.
+        var replay = !changed && playing && position == 0 && durationMs > 0 && current >= durationMs
+            && timestamp > _lastReport?.Clock && timestamp <= now;
+        if (replay)
+        {
+            _position = 0;
+            _clock = timestamp;
+            Estimating = false;
+        }
+        else if (changed && (position < 0 || stale))
+        {
+            // If playback reset just before the title arrived, retain that small head start.
+            _position = samePosition && !Estimating && current is >= 0 and <= 1500 ? current : 0;
+            _clock = now;
+            Estimating = true;
+        }
+        else if (position < 0 || stale)
+        {
+            // Freeze while paused/buffering and resume from the same point. An unknown
+            // position on initial attachment gives us no trustworthy starting point.
+            _position = current;
+            _clock = now;
+            Estimating = current >= 0;
+        }
+        // Repeated zero with a fresh timestamp must not restart the intro on each poll.
+        else if (!samePosition || playing != _playing || speed != _speed || !playing)
+        {
+            _position = position;
+            // A reset position can arrive with the previous track's timestamp.
+            _clock = handover && reportedClock <= _lastReport?.Clock ? now : reportedClock;
+            Estimating = false;
+        }
+
+        if (position >= 0) _lastReport = (position, reportedClock);
+        _awaitingNewTrackPosition = handover && Estimating;
+        if (changed || hasArtist) _artist = hasArtist ? artist : null;
+        _title = title;
+        _playing = playing;
+        _speed = speed;
+        return (_position, _clock);
+    }
+}
