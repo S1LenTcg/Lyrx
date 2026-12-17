@@ -1,16 +1,40 @@
 # Lyrx
 
-Lyrx 是一款面向 Windows 和 Android 的双语歌词伴侣。在你平常用的播放器里播放音乐，Lyrx 会跟随播放进度显示歌词。你可以逐字跟唱、切换译文，也可以选几行歌词做成图片分享。
+Lyrx 是一款面向 Windows 和 Android 的双语歌词伴侣。在常用的播放器里放一首歌，Lyrx 会跟随播放进度显示歌词。你可以逐字跟唱、切换译文，也可以选几行歌词做成图片分享。
 
 ## 下载与开始使用
 
-请前往 [GitHub Releases](https://github.com/S1LenTcg/Lyrx/releases)，选择适合你的平台的发布文件。也可以从源码自行构建。
+| 版本 | 系统要求 | 下载 |
+| --- | --- | --- |
+| Windows 1.0.1 正式版 | Windows 10 2004 及以上或 Windows 11 · x64 | [便携版 ZIP](https://github.com/S1LenTcg/Lyrx/releases/download/v1.0.1/Lyrx-Windows-x64.zip) |
+| Android 1.0.3 正式版 | Android 8.0 及以上 · arm64 | [正式版 APK](https://github.com/S1LenTcg/Lyrx/releases/download/v1.0.0/Lyrx-Android-arm64.apk) |
+| Android 1.1.0 Beta 1 | Android 8.0 及以上 · arm64 | [查看公测说明与下载](https://github.com/S1LenTcg/Lyrx/releases/tag/v1.1.0-beta.1) |
 
-- **Windows 便携版（Windows 10 2004+ 或 Windows 11，x64）** — 下载并完整解压 `Lyrx-Windows-x64.zip`。运行 `Lyrx.exe`，再在播放器里播放一首歌。
-- **Android APK（Android 8.0+，arm64）** — 下载并安装 [Lyrx-Android-arm64.apk](https://github.com/S1LenTcg/Lyrx/releases/download/v1.0.0/Lyrx-Android-arm64.apk)，首次打开时按提示授予「通知使用权」，然后在播放器里播放音乐。
-  - **Android 13 及以上注意**：若通过 APK 安装后「通知使用权」开关呈灰色无法开启，请先前往 **系统设置 → 应用 → Lyrx → 右上角 `⋮` → 允许受限设置**，再返回授予权限。
+**Windows** 用户请完整解压 ZIP，运行 `Lyrx.exe`。**Android** 用户安装 APK 后，请按应用提示开启「通知使用权」，再回到播放器开始播放。[查看所有版本](https://github.com/S1LenTcg/Lyrx/releases)
 
-Lyrx 通过系统媒体会话读取曲目和进度；暂停、切歌、跳转等控制取决于播放器开放的能力。使用网页播放器时，Windows 端默认已包含浏览器音频，Android 端可在设置中开启「包含浏览器音频」；两端均支持在设置中通过偏好白名单或固定播放源过滤不需要的媒体应用。
+## Android 公测新功能 · 悬浮歌词
+
+切到其他应用后也能看歌词。安装 Android 1.1.0 Beta 1，打开 **设置 → 悬浮歌词 → 启用悬浮歌词**，按提示允许 Lyrx 显示在其他应用上层。
+
+| 显示模式 | 使用方式 |
+| --- | --- |
+| **自由悬浮** | 上下拖动歌词调整高度，长按锁定。锁定后可以直接点按歌词下方的页面。 |
+| **智能吸附**（实验性） | 跟随页面布局寻找空白，长句随播放滚动。空间变小时先收起译文，再缩小字号，必要时临时使用状态栏歌词。 |
+| **状态栏歌词** | 在状态栏下方显示一行歌词。可调位置、字号和逐字高亮颜色，边调边预览。 |
+
+只有智能吸附需要额外开启无障碍服务，用于识别标题栏、搜索框和按钮的位置。自由悬浮和状态栏歌词无需此权限。
+
+> **公测提示**　智能吸附的自动切换和长句滚动已通过离线测试，尚未完成真机验收。临时切到状态栏歌词时可能遮挡页面内容，可在智能吸附设置中关闭「空间不足时使用状态栏歌词」。
+
+[查看 Android 使用指南](android/README.md) · [反馈适配问题](https://github.com/S1LenTcg/Lyrx/issues/new)
+
+## 播放器设置与常见问题
+
+Lyrx 通过系统媒体会话读取曲目和进度。暂停、切歌、跳转等控制取决于播放器开放的能力。使用网页播放器时，Windows 端默认已包含浏览器音频，Android 端可在设置中开启「包含浏览器音频」。两端均支持在设置中通过偏好白名单或固定播放源过滤不需要的媒体应用。
+
+### Android 无法开启通知使用权
+
+在 Android 13 及以上版本，如果安装 APK 后「通知使用权」开关为灰色，请先确认安装包来自可信来源。前往 **系统设置 → 应用 → Lyrx → 右上角 `⋮` → 允许受限设置**，再返回开启通知使用权。
 
 ### Windows 无法识别播放器
 
@@ -57,7 +81,7 @@ Lyrx 从 Windows 桌面歌词窗口开始。早期工作的重点是封面取色
 | 目录 | 用途 |
 | --- | --- |
 | `src/Lyrx.Windows/` | Windows WPF 界面和媒体会话 |
-| `android/Lyrx.Android/` | Android 界面、媒体监听和分享 |
+| `android/Lyrx.Android/` | Android 界面、媒体监听、悬浮歌词和分享 |
 | `src/Lyrx.Core/` | 两端共用的歌词搜索、解析、翻译和缓存 |
 | `src/Lyrx.Engine/` | 两端共用的播放状态、歌词匹配和同步 |
 
@@ -70,5 +94,9 @@ Lyrx 基于 [Musebase for Windows](https://github.com/countnine/musebase) 的桌
 ## 问题反馈
 
 欢迎在 [GitHub Issues](https://github.com/S1LenTcg/Lyrx/issues) 反馈。请附上 Lyrx 版本（如 Release 标签或安装包文件名）、系统版本、播放器名称和复现步骤。歌词问题可以说明是「识别不到歌曲」「找不到歌词」，还是「歌词进度不对」。
+
+**反馈 Android 悬浮歌词问题时**，请注明手机型号、系统版本、歌词模式和当时打开的应用。如果只有某个页面会出现问题，请描述操作前后歌词的位置变化。
+
+> 反馈示例　我在系统设置首页使用智能吸附。向下滚动后歌词切成单行，回到顶部后仍未恢复译文。
 
 排查识别或同步异常时，可在「设置 → 播放与窗口 → 开发者模式」开启「导出log」并附上日志（Windows 日志位于 `%LOCALAPPDATA%\Lyrx\app.log`，Android 可在设置中直接点击「分享最近日志」）。

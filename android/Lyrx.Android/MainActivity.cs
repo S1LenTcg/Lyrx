@@ -27,6 +27,8 @@ namespace Musebase.Android;
 /// Android 主界面：整体视觉排版、字体层级、色彩体系与交互均向桌面端 <c>ClassicLyricsWindow</c> 对齐。
 /// 顶部与左右使用沉浸式满铺动态取色歌词区（延伸至状态栏下方），底部固定 #121212 精简播控与时间轴。
 /// </summary>
+[IntentFilter([global::Android.Service.QuickSettings.TileService.ActionQsTilePreferences],
+    Categories = [Intent.CategoryDefault])]
 [Activity(
     Label = "@string/app_name",
     MainLauncher = true,
@@ -166,11 +168,15 @@ public sealed class MainActivity : Activity
     private static readonly DecelerateInterpolator RowEaseInterpolator = new(1.5f);
     private const int RequestCodeBluetoothConnect = 1001;
     private const int RequestCodeShareLyrics = 1002;
+    private const int RequestCodeDesktopLyrics = 1003;
+    private const int RequestCodePostNotifications = 1004;
     private const int MaxShareSelectionCount = 6;
+    private bool _requestedNotificationPermission;
 
     private readonly List<LyricRowHolder> _rows = new();
     private readonly Handler _uiHandler = new(Looper.MainLooper!);
     private Action? _tickRunnable;
+    private bool _artworkDirtyWhilePaused;
 
     private TrackInfo? _track;
     private Lyrics? _renderedLyrics;
@@ -297,9 +303,17 @@ public sealed class MainActivity : Activity
         ApplyKeepScreenOnFlag();
         ApplyChromeSystemBars();
         App.EnsureNowPlayingStarted();
+        if (!HandleDesktopLyricsTileIntent() && App.Settings.DesktopLyricsEnabled)
+            StartDesktopLyrics();
         App.BluetoothAudio.Refresh();
         RefreshPermissionBanner();
+        var artworkChangedOnSameTrack = _artworkDirtyWhilePaused
+            && SameTrackIdentity(_track, App.NowPlaying.CurrentTrack);
+        _artworkDirtyWhilePaused = false;
         RefreshAll();
+        RefreshRowTranslations();
+        if (artworkChangedOnSameTrack)
+            RefreshCoverArt(_track);
         RefreshBluetoothOutput();
         StartUiLoopIfNeeded();
     }
@@ -320,6 +334,29 @@ public sealed class MainActivity : Activity
         FollowActiveLine(animate: false);
     }
 
+    protected override void OnNewIntent(Intent? intent)
+    {
+        base.OnNewIntent(intent);
+        if (intent?.Action is not (DesktopLyricsTileService.EnableFromTileAction or
+            global::Android.Service.QuickSettings.TileService.ActionQsTilePreferences)) return;
+        Intent = intent;
+        if (_isResumed) HandleDesktopLyricsTileIntent();
+    }
+
+    private bool HandleDesktopLyricsTileIntent()
+    {
+        if (Intent?.Action == global::Android.Service.QuickSettings.TileService.ActionQsTilePreferences)
+        {
+            Intent.SetAction(null);
+            if (!SettingsSheetDialog.IsShowing) OpenSettingsDialog();
+            return false;
+        }
+        if (Intent?.Action != DesktopLyricsTileService.EnableFromTileAction) return false;
+        Intent.SetAction(null);
+        ChangeDesktopLyricsEnabled(true);
+        return true;
+    }
+
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
 #pragma warning disable CA1422
@@ -327,6 +364,11 @@ public sealed class MainActivity : Activity
 #pragma warning restore CA1422
         if (requestCode == RequestCodeShareLyrics)
             ExitShareSelectionMode(resumeAutoScroll: true);
+        if (requestCode == RequestCodeDesktopLyrics && DesktopLyricsService.HasOverlayPermission(this))
+        {
+            App.SetDesktopLyricsEnabled(true);
+            if (_isResumed) StartDesktopLyrics(explicitUserAction: true);
+        }
     }
 
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
@@ -336,6 +378,19 @@ public sealed class MainActivity : Activity
         {
             App.BluetoothAudio.Refresh();
             RefreshBluetoothOutput();
+        }
+        else if (requestCode == RequestCodePostNotifications)
+        {
+            var granted = grantResults.Length > 0 && grantResults[0] == Permission.Granted;
+            if (granted)
+            {
+                if (App.Settings.DesktopLyricsEnabled)
+                    DesktopLyricsService.RefreshNotification(this);
+            }
+            else
+            {
+                Toast.MakeText(this, "未开启通知权限，无法从通知栏控制悬浮歌词", ToastLength.Long)?.Show();
+            }
         }
     }
 
@@ -1137,7 +1192,9 @@ public sealed class MainActivity : Activity
             Background = UiHelpers.RoundedRect(this, LyricsPalette.CoverFrameBackground, 4),
             ClipToOutline = true,
             OutlineProvider = new RoundedOutlineProvider(Dp(4)),
+            Clickable = true,
         };
+        _coverFrame.Click += (_, _) => OpenCurrentTrackDialog();
         var noteFallback = new TextView(this)
         {
             Text = "♫",
@@ -1158,7 +1215,7 @@ public sealed class MainActivity : Activity
             Orientation = global::Android.Widget.Orientation.Vertical,
             Clickable = true,
         };
-        _trackText.Click += (_, _) => OpenSettingsDialog();
+        _trackText.Click += (_, _) => OpenCurrentTrackDialog();
 
         _titleView = new TextView(this)
         {
@@ -1573,27 +1630,7 @@ public sealed class MainActivity : Activity
             HideRotateHintPill();
         }
 
-        var mode = GetNormalizedOrientationMode();
-        ScreenOrientation target;
-        if (_sessionOrientationOverride is { } forced)
-        {
-            target = forced;
-        }
-        else
-        {
-            target = mode switch
-            {
-                "landscape" => ScreenOrientation.SensorLandscape,
-                "portrait" => ScreenOrientation.Portrait,
-                "sensor" => (_orientationWatcher?.CanDetectOrientation() ?? false)
-                    ? ((_pendingSensorSideways ?? _isLandscapeLayout)
-                        ? ScreenOrientation.SensorLandscape
-                        : ScreenOrientation.Portrait)
-                    : ScreenOrientation.Unspecified,
-                _ => ScreenOrientation.Unspecified,
-            };
-        }
-
+        var target = ResolveRequestedOrientation();
         try
         {
             if (RequestedOrientation != target)
@@ -1605,14 +1642,23 @@ public sealed class MainActivity : Activity
         }
     }
 
+    private ScreenOrientation ResolveRequestedOrientation() =>
+        _sessionOrientationOverride ?? (GetNormalizedOrientationMode() switch
+        {
+            "landscape" => ScreenOrientation.SensorLandscape,
+            "portrait" => ScreenOrientation.Portrait,
+            "auto" => ScreenOrientation.FullUser,
+            _ => ScreenOrientation.FullSensor,
+        });
+
     private void ToggleOrientationQuickAction()
     {
         HideRotateHintPill();
         var targetLandscape = !_isLandscapeLayout;
         var mode = GetNormalizedOrientationMode();
 
-        if (mode == "sensor" && _pendingSensorSideways is { } currentSideways)
-            _waitSensorExitFromSideways = currentSideways;
+        if (mode == "sensor")
+            _waitSensorExitFromSideways = _pendingSensorSideways ?? _isLandscapeLayout;
 
         if (mode == "auto"
             && IsSystemAutoRotateEnabled()
@@ -1673,15 +1719,14 @@ public sealed class MainActivity : Activity
         // 部分平板的硬件自然方向（0°）就是横屏，需结合显示旋转角换算真实的横竖持握目标。
         var naturalLandscape = IsDeviceNaturalLandscape();
         var rawSideways = (orientation >= 55 && orientation <= 125) || (orientation >= 235 && orientation <= 305);
-        var rawUpright = (orientation >= 330 || orientation <= 30)
-            || (naturalLandscape && orientation >= 150 && orientation <= 210);
-        if (!rawSideways && !rawUpright)
+        var rawVertical = (orientation >= 330 || orientation <= 30) || (orientation >= 150 && orientation <= 210);
+        if (!rawSideways && !rawVertical)
         {
             _pendingSensorSideways = null;
             return;
         }
 
-        var isSideways = naturalLandscape ? rawUpright : rawSideways;
+        var isSideways = naturalLandscape ? rawVertical : rawSideways;
 
         var now = SystemClock.UptimeMillis();
         if (_pendingSensorSideways != isSideways)
@@ -1698,23 +1743,11 @@ public sealed class MainActivity : Activity
         if (mode == "sensor")
         {
             HideRotateHintPill();
-            if (_waitSensorExitFromSideways is { } waitSideways)
+            if (_waitSensorExitFromSideways is { } waitSideways && isSideways != waitSideways)
             {
-                if (isSideways == waitSideways)
-                    return;
                 _waitSensorExitFromSideways = null;
                 _sessionOrientationOverride = null;
-            }
-
-            if (isSideways != _isLandscapeLayout)
-            {
-                var target = isSideways ? ScreenOrientation.SensorLandscape : ScreenOrientation.Portrait;
-                try
-                {
-                    if (RequestedOrientation != target)
-                        RequestedOrientation = target;
-                }
-                catch { }
+                ApplyOrientationPolicy(fromSettingsChange: false);
             }
             return;
         }
@@ -1793,25 +1826,40 @@ public sealed class MainActivity : Activity
         app.BluetoothAudio.ConnectedDeviceChanged -= OnBluetoothDeviceUpdated;
     }
 
-    private void OnEngineDirty(DisplayLine? _) => RunIfAlive(RefreshAll);
-    private void OnStatusDirty(LyricsStatus _) => RunIfAlive(RefreshAll);
-    private void OnTranslationUpdated(TranslationDisplayStatus _) => RunIfAlive(() =>
+    private void OnEngineDirty(DisplayLine? _) => RunWhileResumed(RefreshAll);
+    private void OnStatusDirty(LyricsStatus _) => RunWhileResumed(RefreshAll);
+    private void OnTranslationUpdated(TranslationDisplayStatus _) => RunWhileResumed(() =>
     {
         RefreshRowTranslations();
         RefreshAll();
     });
-    private void OnTrackUpdated(TrackInfo? _) => RunIfAlive(() =>
+    private void OnTrackUpdated(TrackInfo? _) => RunWhileResumed(() =>
     {
         RefreshAll();
         StartUiLoopIfNeeded();
     });
-    private void OnPlayingUpdated(bool _) => RunIfAlive(() =>
+    private void OnPlayingUpdated(bool _) => RunWhileResumed(() =>
     {
         UpdateTransportAndButtons();
         StartUiLoopIfNeeded();
     });
-    private void OnArtworkUpdated() => RunIfAlive(() => RefreshCoverArt(App.NowPlaying.CurrentTrack));
-    private void OnBluetoothDeviceUpdated(string? _) => RunIfAlive(RefreshBluetoothOutput);
+    private void OnArtworkUpdated() => RunIfAlive(() =>
+    {
+        if (_isResumed)
+            RefreshCoverArt(App.NowPlaying.CurrentTrack);
+        else
+            _artworkDirtyWhilePaused = true;
+    });
+    private void OnBluetoothDeviceUpdated(string? _) => RunWhileResumed(RefreshBluetoothOutput);
+
+    private void RunWhileResumed(Action action)
+    {
+        if (!_isResumed) return;
+        RunIfAlive(() =>
+        {
+            if (_isResumed) action();
+        });
+    }
 
     private void RunIfAlive(Action action)
     {
@@ -2705,23 +2753,7 @@ public sealed class MainActivity : Activity
                 _coverBackground,
                 selectedLines,
                 App.Settings.ShowTranslation),
-            ResolveEffectiveOrientationForShare());
-    }
-
-    private ScreenOrientation ResolveEffectiveOrientationForShare()
-    {
-        if (_sessionOrientationOverride is { } forced)
-            return forced;
-
-        return GetNormalizedOrientationMode() switch
-        {
-            "landscape" => ScreenOrientation.SensorLandscape,
-            "portrait" => ScreenOrientation.Portrait,
-            "sensor" => (_pendingSensorSideways ?? _isLandscapeLayout)
-                ? ScreenOrientation.SensorLandscape
-                : ScreenOrientation.Portrait,
-            _ => _isLandscapeLayout ? ScreenOrientation.SensorLandscape : ScreenOrientation.Behind,
-        };
+            ResolveRequestedOrientation());
     }
 
     private void RegisterShareBackCallback()
@@ -3052,6 +3084,16 @@ public sealed class MainActivity : Activity
                 RefreshBluetoothOutput();
             });
 
+    private void OpenCurrentTrackDialog() =>
+        SettingsSheetDialog.ShowCurrentTrack(
+            this,
+            () =>
+            {
+                ApplyActivePalette(animate: true);
+                RebuildTypographySizing();
+                UpdateTransportAndButtons();
+            });
+
     private void OpenSettingsDialog() =>
         SettingsSheetDialog.Show(
             this,
@@ -3065,12 +3107,77 @@ public sealed class MainActivity : Activity
                 UpdateTransportAndButtons();
             },
             OpenNotificationListenerSettings,
+            ChangeDesktopLyricsEnabled,
             () =>
             {
                 ApplyOrientationPolicy(fromSettingsChange: true);
                 ApplyKeepScreenOnFlag();
                 UpdateTransportAndButtons();
             });
+
+    private void ChangeDesktopLyricsEnabled(bool enabled)
+    {
+        if (!enabled)
+        {
+            App.SetDesktopLyricsEnabled(false);
+            DesktopLyricsService.Stop(this);
+            return;
+        }
+
+        if (DesktopLyricsService.HasOverlayPermission(this))
+        {
+            App.SetDesktopLyricsEnabled(true);
+            StartDesktopLyrics(explicitUserAction: true);
+            return;
+        }
+
+        try
+        {
+            using var intent = new Intent(global::Android.Provider.Settings.ActionManageOverlayPermission,
+                global::Android.Net.Uri.Parse($"package:{PackageName}"));
+#pragma warning disable CA1422
+            StartActivityForResult(intent, RequestCodeDesktopLyrics);
+#pragma warning restore CA1422
+        }
+        catch (Exception ex)
+        {
+            AndroidLog.Write($"[desktop-lyrics] 无法打开悬浮窗权限设置: {ex}");
+            Toast.MakeText(this, "请在系统设置中允许 Lyrx 显示在其他应用上层", ToastLength.Long)?.Show();
+        }
+    }
+
+    private void StartDesktopLyrics(bool explicitUserAction = false)
+    {
+        if (!DesktopLyricsService.TryStart(this))
+        {
+            if (!DesktopLyricsService.HasOverlayPermission(this))
+                App.SetDesktopLyricsEnabled(false);
+            if (explicitUserAction)
+                Toast.MakeText(this, "无法开启悬浮歌词，请检查悬浮窗权限", ToastLength.Short)?.Show();
+            return;
+        }
+
+        EnsureDesktopLyricsNotificationPermission(explicitUserAction);
+    }
+
+    private void EnsureDesktopLyricsNotificationPermission(bool explicitUserAction)
+    {
+        if (DesktopLyricsService.HasNotificationPermission(this)) return;
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(33)
+            && CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) != Permission.Granted)
+        {
+            if (explicitUserAction || !_requestedNotificationPermission)
+            {
+                _requestedNotificationPermission = true;
+                RequestPermissions([global::Android.Manifest.Permission.PostNotifications], RequestCodePostNotifications);
+            }
+            return;
+        }
+
+        if (explicitUserAction)
+            Toast.MakeText(this, "请在系统设置中开启 Lyrx 通知权限，以便从通知栏控制悬浮歌词", ToastLength.Long)?.Show();
+    }
 
     private void OpenNotificationListenerSettings()
     {

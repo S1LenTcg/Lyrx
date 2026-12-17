@@ -2,4 +2,11 @@
 <resources>
   <string name="app_name">Lyrx</string>
   <string name="media_listener_label">Lyrx 播放状态监听</string>
+  <string name="desktop_lyrics">悬浮歌词</string>
+  <string name="desktop_lyrics_notification_text">在其他应用上显示同步歌词</string>
+  <string name="desktop_lyrics_stop">关闭悬浮歌词</string>
+  <string name="desktop_lyrics_lock_position">锁定歌词位置</string>
+  <string name="desktop_lyrics_unlock_position">解锁歌词位置</string>
+  <string name="desktop_lyrics_auto_anchor">智能吸附</string>
+  <string name="desktop_lyrics_auto_anchor_disclosure">智能吸附使用 Android 无障碍服务读取前台页面公开的控件类型、标识和屏幕位置，以便避让标题、搜索框和按钮。Lyrx 不读取控件文字或输入内容，也不保存或上传页面数据。你可以随时在 Lyrx 或系统无障碍设置中关闭。自由悬浮和状态栏歌词无需此权限。</string>
 </resources>

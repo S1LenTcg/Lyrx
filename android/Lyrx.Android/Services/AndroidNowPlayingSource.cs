@@ -34,6 +34,8 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     private readonly ComponentName _listenerComponent;
     private readonly MediaSessionManager? _sessionManager;
     private readonly object _lock = new();
+    private readonly Handler _handler = new(Looper.MainLooper!);
+    private readonly Java.Lang.Runnable _reconcile;
     private readonly ControllerCallback _controllerCallback;
 
     private MediaController? _activeController;
@@ -41,8 +43,9 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     private bool _includeBrowsers;
     private string[] _preferredSources = Array.Empty<string>();
     private bool _listenerRegistered;
+    private bool _monitoring;
 
-    private TimeSpan _lastFrozenPosition = TimeSpan.Zero;
+    private PlaybackSample? _sample;
     private string? _lastTrackIdentity;
     private long _diagLastUpdateTime = -1;
     private long _diagLastReportedMs = -1;
@@ -62,6 +65,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
         _listenerComponent = new ComponentName(_context, Java.Lang.Class.FromType(typeof(MediaListenerService)));
         _sessionManager = _context.GetSystemService(Context.MediaSessionService) as MediaSessionManager;
         _controllerCallback = new ControllerCallback(this);
+        _reconcile = new Java.Lang.Runnable(Reconcile);
         MediaListenerService.ListenerConnectionChanged += OnListenerConnectionChanged;
     }
 
@@ -87,6 +91,36 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     {
         TryRegisterSessionsListener();
         RefreshSessions();
+    }
+
+    internal void ReconnectNotificationListener()
+    {
+        // After an in-place update, notification access may still be granted but unbound.
+        if (MediaListenerService.IsConnected || !HasNotificationAccess()) return;
+        try
+        {
+            MediaListenerService.RequestRebind(_listenerComponent);
+        }
+        catch (Exception ex)
+        {
+            AndroidLog.Write($"[media] 请求重新连接通知监听失败: {ex.Message}");
+        }
+    }
+
+    internal void SetMonitoring(bool needed)
+    {
+        if (_monitoring == needed) return;
+        _monitoring = needed;
+        _handler.RemoveCallbacks(_reconcile);
+        if (needed) _handler.Post(_reconcile);
+    }
+
+    private void Reconcile()
+    {
+        if (!_monitoring) return;
+        // Some players replace a session or update its state without delivering a callback.
+        Start();
+        if (_monitoring) _handler.PostDelayed(_reconcile, 2500);
     }
 
     public void SetSource(string? mode, bool includeBrowsers, IEnumerable<string>? preferredSources = null)
@@ -144,39 +178,16 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
 
     public TimeSpan? GetEstimatedPosition()
     {
-        MediaController? controller;
-        lock (_lock) controller = _activeController;
-        if (controller is null) return null;
+        if (_sample is not { PositionMs: >= 0 } sample) return null;
 
-        PlaybackState? state;
-        try { state = controller.PlaybackState; }
-        catch { return null; }
-        if (state is null) return null;
-
-        var reportedMs = Math.Max(0L, state.Position);
-        var playing = state.State == PlaybackStateCode.Playing;
-        if (!playing)
-        {
-            var frozen = TimeSpan.FromMilliseconds(reportedMs);
-            _lastFrozenPosition = frozen;
-            return frozen;
-        }
-
-        var updatedAt = state.LastPositionUpdateTime;
-        var deltaMs = updatedAt > 0
-            ? Math.Max(0L, SystemClock.ElapsedRealtime() - updatedAt)
-            : 0L;
-        if (deltaMs > 30 * 60 * 1000L) deltaMs = 0L; // 异常时间戳不做外推
-
-        var speed = state.PlaybackSpeed > 0.05f ? state.PlaybackSpeed : 1.0f;
-        var estimatedMs = reportedMs + (long)Math.Round(deltaMs * speed);
+        var deltaMs = sample.State == PlaybackStateCode.Playing
+            ? Math.Max(0, SystemClock.ElapsedRealtime() - sample.ClockMs)
+            : 0;
+        var estimatedMs = sample.PositionMs + deltaMs * (double)sample.Speed;
         if (CurrentTrack?.Duration is { } dur)
-            estimatedMs = Math.Min(estimatedMs, (long)dur.TotalMilliseconds);
+            estimatedMs = Math.Min(estimatedMs, dur.TotalMilliseconds);
 
-        var result = TimeSpan.FromMilliseconds(Math.Max(0L, estimatedMs));
-        _lastFrozenPosition = result;
-
-        if (TimingDiagnostics && (updatedAt != _diagLastUpdateTime || reportedMs != _diagLastReportedMs))
+        if (TimingDiagnostics && (sample.ClockMs != _diagLastUpdateTime || sample.PositionMs != _diagLastReportedMs))
         {
             var tKey = CurrentTrack is { } t ? $"{t.Title}|{t.Artist}" : "(无曲目)";
             if (!string.Equals(tKey, _diagTrackKey, StringComparison.Ordinal))
@@ -184,22 +195,18 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
                 AndroidLog.Write($"[timing] ---- 曲目切换 → {tKey} | 来源={CurrentTrack?.SourceAppId ?? "未知"} ----");
                 _diagTrackKey = tKey;
             }
-            AndroidLog.Write($"[timing] reported={reportedMs}ms stale={deltaMs}ms speed={speed:0.00} est={estimatedMs}ms");
-            _diagLastUpdateTime = updatedAt;
-            _diagLastReportedMs = reportedMs;
+            AndroidLog.Write($"[timing] reported={sample.PositionMs}ms stale={deltaMs}ms speed={sample.Speed:0.00} est={estimatedMs:0}ms");
+            _diagLastUpdateTime = sample.ClockMs;
+            _diagLastReportedMs = sample.PositionMs;
         }
 
-        return result;
+        return TimeSpan.FromMilliseconds(Math.Max(0, estimatedMs));
     }
 
     public PlaybackControls GetControls()
     {
-        MediaController? controller;
-        lock (_lock) controller = _activeController;
-        var state = controller?.PlaybackState;
-        if (state is null) return PlaybackControls.None;
-
-        var actions = state.Actions;
+        if (_sample is not { } sample) return PlaybackControls.None;
+        var actions = sample.Actions;
         var canPrev = (actions & PlaybackState.ActionSkipToPrevious) != 0;
         var canNext = (actions & PlaybackState.ActionSkipToNext) != 0;
         var canPlayPause = (actions & (PlaybackState.ActionPlayPause | PlaybackState.ActionPlay | PlaybackState.ActionPause)) != 0;
@@ -214,8 +221,9 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
 
         try
         {
-            var controls = controller.GetTransportControls();
-            if (IsPlaying) controls.Pause();
+            using var state = controller.PlaybackState;
+            using var controls = controller.GetTransportControls();
+            if (state?.State == PlaybackStateCode.Playing) controls.Pause();
             else controls.Play();
             return Task.FromResult(true);
         }
@@ -282,9 +290,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
 
     private void OnListenerConnectionChanged(bool connected)
     {
-        if (!connected) return;
-        TryRegisterSessionsListener();
-        RefreshSessions();
+        if (connected) Start();
     }
 
     private void TryRegisterSessionsListener()
@@ -295,7 +301,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
             if (_listenerRegistered) return;
             try
             {
-                _sessionManager.AddOnActiveSessionsChangedListener(this, _listenerComponent);
+                _sessionManager.AddOnActiveSessionsChangedListener(this, _listenerComponent, _handler);
                 _listenerRegistered = true;
             }
             catch (Exception ex)
@@ -327,33 +333,27 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     {
         var picked = PickBestController(controllers);
         bool changed;
-        string? pickedPackage;
 
         lock (_lock)
         {
-            if (SameController(_activeController, picked))
+            changed = !SameController(_activeController, picked);
+            if (changed)
             {
-                RefreshFromActiveController();
-                return;
+                if (_activeController is not null)
+                {
+                    try { _activeController.UnregisterCallback(_controllerCallback); } catch { }
+                }
+                _activeController = picked;
+                _sample = null;
+                if (_activeController is not null)
+                {
+                    try { _activeController.RegisterCallback(_controllerCallback, _handler); } catch { }
+                }
             }
-
-            if (_activeController is not null)
-            {
-                try { _activeController.UnregisterCallback(_controllerCallback); } catch { }
-            }
-
-            _activeController = picked;
-            if (_activeController is not null)
-            {
-                try { _activeController.RegisterCallback(_controllerCallback); } catch { }
-            }
-
-            changed = true;
-            pickedPackage = _activeController?.PackageName;
         }
 
         if (changed)
-            AndroidLog.Write($"[media] 选中会话: {pickedPackage ?? "(无)"} (模式={_sourceMode})");
+            AndroidLog.Write($"[media] 选中会话: {picked?.PackageName ?? "(无)"} (模式={_sourceMode})");
 
         RefreshFromActiveController();
     }
@@ -362,15 +362,11 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     {
         if (controllers is null || controllers.Count == 0) return null;
 
-        if (!string.Equals(_sourceMode, "auto", StringComparison.OrdinalIgnoreCase))
-        {
-            return controllers.FirstOrDefault(c =>
-                string.Equals(c.PackageName, _sourceMode, StringComparison.OrdinalIgnoreCase));
-        }
-
         bool Eligible(MediaController c)
         {
             var pkg = c.PackageName ?? "";
+            if (!string.Equals(_sourceMode, "auto", StringComparison.OrdinalIgnoreCase))
+                return string.Equals(pkg, _sourceMode, StringComparison.OrdinalIgnoreCase);
             if (_preferredSources.Length > 0)
                 return _preferredSources.Any(p => string.Equals(p, pkg, StringComparison.OrdinalIgnoreCase));
             if (!_includeBrowsers && IsBrowserPackage(pkg)) return false;
@@ -382,7 +378,8 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
         {
             if (!Eligible(controller)) continue;
             firstEligible ??= controller;
-            if (controller.PlaybackState?.State == PlaybackStateCode.Playing)
+            using var state = controller.PlaybackState;
+            if (state?.State == PlaybackStateCode.Playing)
                 return controller;
         }
         return firstEligible;
@@ -394,14 +391,14 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
         lock (_lock) controller = _activeController;
 
         TrackInfo? nextTrack = null;
-        var nextPlaying = false;
+        PlaybackSample? nextSample = null;
 
         if (controller is not null)
         {
             try
             {
-                nextPlaying = controller.PlaybackState?.State == PlaybackStateCode.Playing;
-                var meta = controller.Metadata;
+                using var state = controller.PlaybackState;
+                using var meta = controller.Metadata;
                 if (meta is not null)
                 {
                     var rawTitle = meta.GetString(MediaMetadata.MetadataKeyTitle) ?? "";
@@ -433,6 +430,12 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
                         nextTrack = new TrackInfo(title, artist, album.Trim(), duration, packageName);
                     }
                 }
+
+                if (state is not null)
+                {
+                    var previous = TrackIdentity(nextTrack) == _lastTrackIdentity ? _sample : null;
+                    nextSample = ReadSample(state, previous, SystemClock.ElapsedRealtime());
+                }
             }
             catch
             {
@@ -440,34 +443,52 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
             }
         }
 
-        var trackIdentity = nextTrack is null
-            ? null
-            : $"{nextTrack.SourceAppId}|{nextTrack.Title}|{nextTrack.Artist}";
+        var trackIdentity = TrackIdentity(nextTrack);
         var trackChanged = !Equals(nextTrack, CurrentTrack);
         var identityChanged = !string.Equals(trackIdentity, _lastTrackIdentity, StringComparison.Ordinal);
+        var nextPlaying = nextSample?.State == PlaybackStateCode.Playing;
+        var playingChanged = nextPlaying != IsPlaying;
+
+        _sample = nextSample;
+        CurrentTrack = nextTrack;
+        _lastTrackIdentity = trackIdentity;
+        IsPlaying = nextPlaying;
 
         if (trackChanged)
-        {
-            CurrentTrack = nextTrack;
-            _lastTrackIdentity = trackIdentity;
             TrackChanged?.Invoke(nextTrack);
-        }
-
         if (identityChanged)
             ArtworkChanged?.Invoke();
-
-        if (nextPlaying != IsPlaying)
-        {
-            IsPlaying = nextPlaying;
+        if (playingChanged)
             IsPlayingChanged?.Invoke(nextPlaying);
-        }
     }
+
+    private static string? TrackIdentity(TrackInfo? track) => track is null
+        ? null : $"{track.SourceAppId}|{track.Title}|{track.Artist}";
+
+    private static PlaybackSample ReadSample(PlaybackState state, PlaybackSample? previous, long now)
+    {
+        var position = state.Position;
+        var reportedTime = state.LastPositionUpdateTime;
+        var speed = float.IsFinite(state.PlaybackSpeed) && state.PlaybackSpeed > 0.05f
+            ? state.PlaybackSpeed : 1f;
+        var clock = now;
+        if (reportedTime > 0 && reportedTime <= now)
+            clock = reportedTime;
+        else if (previous is { } prior && prior.PositionMs == position
+            && prior.State == state.State && prior.Speed == speed)
+            clock = prior.ClockMs; // Preserve the local anchor when a player omits its timestamp.
+
+        return new PlaybackSample(position, clock, speed, state.State, state.Actions);
+    }
+
+    private sealed record PlaybackSample(long PositionMs, long ClockMs, float Speed, PlaybackStateCode State, long Actions);
 
     private static bool SameController(MediaController? a, MediaController? b)
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null) return false;
-        return Equals(a.SessionToken, b.SessionToken);
+        // Each query can produce fresh managed wrappers for the same Android session token.
+        return Java.Util.Objects.Equals(a.SessionToken, b.SessionToken);
     }
 
     private static bool IsBrowserPackage(string packageName) =>
@@ -491,6 +512,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     {
         if (disposing)
         {
+            SetMonitoring(false);
             MediaListenerService.ListenerConnectionChanged -= OnListenerConnectionChanged;
             lock (_lock)
             {
@@ -505,6 +527,8 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
                     _activeController = null;
                 }
             }
+            _reconcile.Dispose();
+            _handler.Dispose();
         }
         base.Dispose(disposing);
     }

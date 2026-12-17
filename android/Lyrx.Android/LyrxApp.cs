@@ -1,5 +1,6 @@
 using Android.App;
 using Android.Content;
+using Android.OS;
 using Android.Runtime;
 using Musebase.Android.Services;
 using Musebase.Core.Search;
@@ -13,7 +14,7 @@ namespace Musebase.Android;
 /// 以及跨平台核心引擎 <see cref="LyricsCoordinator"/>。
 /// </summary>
 [Application(Label = "@string/app_name", Theme = "@style/LyrxTheme")]
-public sealed class LyrxApp : Application
+public sealed class LyrxApp : Application, Application.IActivityLifecycleCallbacks
 {
     public static LyrxApp Instance { get; private set; } = null!;
 
@@ -25,6 +26,14 @@ public sealed class LyrxApp : Application
     public LyricsCoordinator Coordinator { get; private set; } = null!;
     public string DataDirectory { get; private set; } = "";
     private string? _appliedTrackOffsetKey;
+    private int _visibleActivityCount;
+
+    internal bool HasVisibleActivity => _visibleActivityCount > 0;
+    private bool _monitorDesktopPlayback;
+    internal event Action? ActivityVisibilityChanged;
+    internal event Action<bool>? DesktopLyricsEnabledChanged;
+    internal event Action? FloatingModeChanged;
+    internal event Action<bool>? DesktopLyricsPositionLockedChanged;
 
     public LyrxApp(IntPtr javaReference, JniHandleOwnership transfer)
         : base(javaReference, transfer)
@@ -45,6 +54,7 @@ public sealed class LyrxApp : Application
         AndroidLog.Write("[app] Lyrx Android starting");
 
         Settings = AndroidAppSettings.Load(DataDirectory);
+        RegisterActivityLifecycleCallbacks(this);
         Dispatcher = new AndroidEngineDispatcher();
         NowPlaying = new AndroidNowPlayingSource(this)
         {
@@ -131,7 +141,63 @@ public sealed class LyrxApp : Application
 
     public void EnsureNowPlayingStarted() => NowPlaying.Start();
 
+    internal void MonitorDesktopPlayback(bool needed)
+    {
+        _monitorDesktopPlayback = needed;
+        NowPlaying.SetMonitoring(HasVisibleActivity || needed);
+    }
+
     public void SaveSettings() => Settings.Save();
+
+    internal void SetFloatingMode(FloatingMode mode)
+    {
+        if (Settings.Mode == mode) return;
+        Settings.Mode = mode;
+        SaveSettings();
+        if (Settings.DesktopLyricsEnabled)
+            DesktopLyricsService.RefreshNotification(this);
+        FloatingModeChanged?.Invoke();
+    }
+
+    internal void SetDesktopLyricsEnabled(bool enabled)
+    {
+        if (Settings.DesktopLyricsEnabled == enabled) return;
+        Settings.DesktopLyricsEnabled = enabled;
+        SaveSettings();
+        DesktopLyricsEnabledChanged?.Invoke(enabled);
+    }
+
+    internal void SetDesktopLyricsPositionLocked(bool locked)
+    {
+        if (Settings.DesktopLyricsPositionLocked == locked) return;
+        Settings.DesktopLyricsPositionLocked = locked;
+        SaveSettings();
+        DesktopLyricsPositionLockedChanged?.Invoke(locked);
+    }
+
+    void IActivityLifecycleCallbacks.OnActivityStarted(Activity activity)
+    {
+        if (++_visibleActivityCount == 1)
+        {
+            NowPlaying.SetMonitoring(true);
+            ActivityVisibilityChanged?.Invoke();
+        }
+    }
+
+    void IActivityLifecycleCallbacks.OnActivityStopped(Activity activity)
+    {
+        if (--_visibleActivityCount == 0)
+        {
+            NowPlaying.SetMonitoring(_monitorDesktopPlayback);
+            ActivityVisibilityChanged?.Invoke();
+        }
+    }
+
+    void IActivityLifecycleCallbacks.OnActivityCreated(Activity activity, Bundle? savedInstanceState) { }
+    void IActivityLifecycleCallbacks.OnActivityResumed(Activity activity) { }
+    void IActivityLifecycleCallbacks.OnActivityPaused(Activity activity) { }
+    void IActivityLifecycleCallbacks.OnActivitySaveInstanceState(Activity activity, Bundle outState) { }
+    void IActivityLifecycleCallbacks.OnActivityDestroyed(Activity activity) { }
 
     public void SyncTranslationEngine()
     {

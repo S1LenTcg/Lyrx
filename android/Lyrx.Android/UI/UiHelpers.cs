@@ -50,6 +50,7 @@ internal static class UiHelpers
     private static readonly object FontLock = new();
     private static bool _fontsInitialized;
     private static Typeface? _tfUiRegular;
+    private static Typeface? _tfUiMedium;
     private static Typeface? _tfUiSemiBold;
     private static Typeface? _tfUiBold;
     private static Typeface? _tfTitleBold;
@@ -157,6 +158,7 @@ internal static class UiHelpers
         {
             >= FontWeightBold => _tfUiBold,
             >= FontWeightSemiBold => _tfUiSemiBold ?? _tfUiBold,
+            >= FontWeightMedium => _tfUiMedium ?? _tfUiRegular,
             _ => _tfUiRegular,
         };
     }
@@ -198,6 +200,7 @@ internal static class UiHelpers
                 .Build();
 
             _tfUiRegular = BuildCustomTypeface(uiFamily, FontWeightRegular);
+            _tfUiMedium = BuildCustomTypeface(uiFamily, FontWeightMedium);
             _tfUiSemiBold = BuildCustomTypeface(uiFamily, FontWeightSemiBold);
             _tfUiBold = BuildCustomTypeface(uiFamily, FontWeightBold);
         }
@@ -241,6 +244,7 @@ internal static class UiHelpers
             if (OperatingSystem.IsAndroidVersionAtLeast(28))
             {
                 _tfUiRegular = reg is null ? null : Typeface.Create(reg, FontWeightRegular, false);
+                _tfUiMedium = reg is null ? null : Typeface.Create(reg, FontWeightMedium, false);
                 _tfUiSemiBold = bold is null ? null : Typeface.Create(bold, FontWeightSemiBold, false);
                 _tfUiBold = bold is null ? null : Typeface.Create(bold, FontWeightBold, false);
                 _tfTitleBold = title is null ? null : Typeface.Create(title, FontWeightBold, false);

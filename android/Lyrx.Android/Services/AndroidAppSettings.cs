@@ -11,7 +11,7 @@ namespace Musebase.Android.Services;
 /// Android 端应用配置（保存在 <c>Context.FilesDir/settings.json</c>）。
 /// 与核心语义对齐，并默认开启免费在线翻译补充与歌词源自带译文显示。
 /// </summary>
-public sealed class AndroidAppSettings
+public sealed partial class AndroidAppSettings
 {
     [JsonIgnore]
     private ISecretStore _secretStore = new AndroidSecretStore();
@@ -174,6 +174,7 @@ public sealed class AndroidAppSettings
                              ?? new AndroidAppSettings();
                 loaded._secretStore = store;
                 loaded._settingsPath = path;
+                loaded.NormalizeFloatingLyrics();
                 loaded.ResolveSecrets();
                 loaded.NormalizeCrossPlatformShareFields();
                 if (loaded.SettingsSchemaVersion < CurrentSettingsSchemaVersion)
