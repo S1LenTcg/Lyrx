@@ -91,6 +91,28 @@ internal sealed partial class ClassicLyricsWindow
             png.Save(file);
         }
         double lastSize = 0;
+        foreach (var color in new[] { Colors.Blue, Colors.Red, Colors.Lime, Colors.Cyan, Colors.Gold })
+        {
+            var pixel = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null,
+                new byte[] { color.B, color.G, color.R, 255 }, 4);
+            var (bg, text) = ClassicLyricsPalette.FromCover(pixel);
+            var luminance = ClassicLyricsPalette.RelativeLuminance(bg);
+            Require(luminance is > .05 and < .06, "unstable cover brightness " + color);
+            Require((ClassicLyricsPalette.RelativeLuminance(text)+.05)/(luminance+.05)>4.5, "dim future lyrics");
+        }
+        var mixed = "光 e\u0301 🎵 Go";
+        var tags = new InlineTimeTags([new(1,.3), new(3,.6), new(6,1)], 1.5);
+        var parts = BuildKaraokeSegments(mixed, tags);
+        Require(parts.Any(s => mixed[s.Start..s.End] == "e\u0301") && parts.Any(s => mixed[s.Start..s.End] == "🎵"),
+            "split a text element");
+        Require(string.Concat(parts.Select(s => mixed[s.Start..s.End])) == mixed, "lost text");
+        var karaoke = new LyricRow(mixed, null, Colors.Gray, 0, tags);
+        karaoke.ApplySizing(36);
+        karaoke.Measure(new Size(300, 200));
+        karaoke.Arrange(new Rect(0,0,300,200));
+        foreach (var t in new[] { 0.1, 0.4, 0.8, 1.2, 2, 0.1 })
+            karaoke.UpdateKaraokeProgress(t, Colors.Gray, Colors.White, true);
+        Require(karaoke.Main.Inlines.FirstInline.Foreground is LinearGradientBrush, "reverse seek lost sweep");
         Require(FollowDuration(760, 750, 4, false) == 0, "large seek should snap");
         Require(FollowDuration(90, 750, .25, false) < .2, "short line overran next cue");
         Require(FollowDuration(90, 750, 4, true) < FollowDuration(90, 750, 4, false), "slow seek");
@@ -178,6 +200,20 @@ internal sealed partial class ClassicLyricsWindow
         Require(_playbackLayer.Opacity == 1, "rapid return lost the toolbar");
         MouseEvent(MouseLeaveEvent); Pump(550);
         Require(_playbackLayer.Opacity == 0, "leave timer failed");
+        Require(_fullscreenIdle.Interval == TimeSpan.FromSeconds(3), "unexpected fullscreen delay");
+        _isFullscreen = true;
+        MouseEvent(MouseEnterEvent);
+        Pump(3350);
+        Require(_playbackLayer.Opacity == 0 && !_playbackLayer.IsHitTestVisible, "fullscreen did not hide");
+        SetPointerInside(true);
+        Pump(250);
+        Require(_playbackLayer.Opacity == 1, "fullscreen did not wake");
+        _keyboardPlayback = true;
+        UpdatePlaybackBar();
+        Require(!_fullscreenIdle.IsEnabled && KeepPlaybackBarVisible, "keyboard navigation could time out");
+        _keyboardPlayback = false;
+        _isFullscreen = false;
+        SetPointerInside(false);
         _settings.AutoHidePlaybackBar=false; UpdatePlaybackBar(true);
         Require(_playbackLayer.Opacity==1, "always-show setting failed");
         EnterShareSelectionMode(5);

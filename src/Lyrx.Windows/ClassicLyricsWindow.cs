@@ -1,4 +1,5 @@
 using System.IO;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -53,7 +54,12 @@ internal sealed partial class ClassicLyricsWindow : Window
     private readonly Border _footerBar;
     private readonly StackPanel _playbackLayer = new() { VerticalAlignment = VerticalAlignment.Bottom };
     private readonly DispatcherTimer _hidePlayback = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private readonly DispatcherTimer _fullscreenIdle = new() { Interval = TimeSpan.FromSeconds(3) };
+    private bool _idleInFullscreen;
     private bool _pointerInside;
+    private LyricRow? _sweepRow;
+    private double _sweepElapsed;
+    private long _sweepTick;
     private bool _keyboardPlayback;
     private readonly Border _topFade;
     private readonly Border _bottomFade;
@@ -581,6 +587,13 @@ internal sealed partial class ClassicLyricsWindow : Window
             _hidePlayback.Stop();
             if (!KeepPlaybackBarVisible) ShowPlaybackBar(false);
         };
+        _fullscreenIdle.Tick += (_, _) =>
+        {
+            _fullscreenIdle.Stop();
+            if (!CanIdleInFullscreen) return;
+            _idleInFullscreen = true;
+            ShowPlaybackBar(false);
+        };
         MouseEnter += (_, _) => SetPointerInside(true);
         Deactivated += (_, _) => SetPointerInside(false);
         Activated += (_, _) => SetPointerInside(IsMouseOver);
@@ -603,6 +616,8 @@ internal sealed partial class ClassicLyricsWindow : Window
         Closed += (_, _) =>
         {
             _player.IsPlayingChanged -= OnPlayingChanged;
+            StopSweep();
+            _fullscreenIdle.Stop();
             _timer.Stop();
             _hidePlayback.Stop();
             _shareLimitHintTimer?.Stop();
@@ -646,7 +661,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         PreviewMouseMove += (_, e) =>
         {
             var pos = e.GetPosition(this);
-            if (!_pointerInside || _keyboardPlayback || _footerBar.IsMouseCaptureWithin)
+            if (!_pointerInside || _keyboardPlayback || _footerBar.IsMouseCaptureWithin || _isFullscreen)
                 SetPointerInside(ContainsPointer(pos));
             var inCaptionRevealZone = !_isShareSelecting
                 && (pos.Y >= 0 && pos.Y <= 44 || (pos.Y <= 86 && pos.X >= Math.Max(0, ActualWidth - 200)) || _captionBar.IsMouseOver);
@@ -815,12 +830,17 @@ internal sealed partial class ClassicLyricsWindow : Window
         UpdatePlaybackBar();
     }
 
+    private bool PlaybackBusy => _keyboardPlayback || _footerBar.IsMouseCaptureWithin || _offsetPopup.IsOpen;
+    private bool CanIdleInFullscreen => _isFullscreen && _pointerInside && _settings.AutoHidePlaybackBar
+        && !_isShareSelecting && !PlaybackBusy;
     private bool KeepPlaybackBarVisible => !_isShareSelecting &&
-        (!_settings.AutoHidePlaybackBar || _pointerInside || _keyboardPlayback
-            || _footerBar.IsMouseCaptureWithin || _offsetPopup.IsOpen);
+        (!_settings.AutoHidePlaybackBar || (_pointerInside && !_idleInFullscreen) || PlaybackBusy);
 
     private void UpdatePlaybackBar(bool immediate = false)
     {
+        _fullscreenIdle.Stop();
+        _idleInFullscreen = false;
+        if (CanIdleInFullscreen) _fullscreenIdle.Start();
         if (immediate || _isShareSelecting || KeepPlaybackBarVisible)
         {
             _hidePlayback.Stop();
@@ -849,6 +869,7 @@ internal sealed partial class ClassicLyricsWindow : Window
 
     private void UpdateRefreshTimer()
     {
+        StopSweep();
         if (!IsLoaded || !IsVisible || WindowState == WindowState.Minimized)
         {
             _timer.Stop();
@@ -858,6 +879,27 @@ internal sealed partial class ClassicLyricsWindow : Window
         _timer.Interval = TimeSpan.FromMilliseconds(_player.IsPlaying ? 25 : 250);
         Refresh();
         _timer.Start();
+    }
+
+    private void StopSweep()
+    {
+        if (_sweepRow is null) return;
+        CompositionTarget.Rendering -= RenderSweep;
+        _sweepRow = null;
+    }
+
+    // 在两次媒体采样之间按绘制帧补间，不增加 SMTC 查询。
+    private void RenderSweep(object? sender, EventArgs args)
+    {
+        if (_sweepRow is not { } row || _isShareSelecting || !_player.IsPlaying ||
+            _progress.IsUserSeeking || _pendingSeekSeconds != null || !_settings.CharacterKaraoke)
+        {
+            StopSweep();
+            return;
+        }
+        var delta = System.Diagnostics.Stopwatch.GetElapsedTime(_sweepTick).TotalSeconds;
+        if (delta < 0.075)
+            row.UpdateKaraokeProgress(_sweepElapsed + delta, _subdued, Colors.White, true);
     }
 
     private void Refresh()
@@ -986,7 +1028,11 @@ internal sealed partial class ClassicLyricsWindow : Window
             _elapsed.Text = FormatTime(cur);
         }
 
-        if (lyrics is null || (position is null && !_progress.IsUserSeeking && _pendingSeekSeconds is null)) return;
+        if (lyrics is null || (position is null && !_progress.IsUserSeeking && _pendingSeekSeconds is null))
+        {
+            StopSweep();
+            return;
+        }
 
         var effectiveSeconds = _progress.IsUserSeeking
             ? _progress.Value
@@ -1049,8 +1095,18 @@ internal sealed partial class ClassicLyricsWindow : Window
             && _rows.TryGetValue(_activeIndex, out var activeRow))
         {
             var elapsed = adjusted - lyrics.Lines[_activeIndex].Position;
+            if (activeRow.HasKaraoke && _settings.CharacterKaraoke && _player.IsPlaying && _timer.IsEnabled
+                && !_progress.IsUserSeeking && _pendingSeekSeconds == null)
+            {
+                _sweepElapsed = elapsed;
+                _sweepTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (_sweepRow is null) CompositionTarget.Rendering += RenderSweep;
+                _sweepRow = activeRow;
+            }
+            else StopSweep();
             activeRow.UpdateKaraokeProgress(elapsed, _subdued, Colors.White, _settings.CharacterKaraoke);
         }
+        else StopSweep();
     }
 
     private void UpdateTransport(TransportState state)
@@ -1332,6 +1388,7 @@ internal sealed partial class ClassicLyricsWindow : Window
 
     private void RenderLyrics(bool preserveScroll = false)
     {
+        StopSweep();
         if (_isShareSelecting && !ReferenceEquals(_lyrics, _shareSelectionLyrics))
             ExitShareSelectionMode(resumeAutoScroll: false);
 
@@ -1669,9 +1726,8 @@ internal sealed partial class ClassicLyricsWindow : Window
         _coverThumbnailVersion = _player.ThumbnailVersion;
         if (artworkUrl is not null) _coverTriedArtworkUrl = true;
 
-        var task = LoadCoverAsync(track, artworkUrl, generation, cts.Token);
-        if (!task.IsCompleted && _cover.Source is null)
-            ResetCoverPalette();
+        // 保持上一帧底色直到新封面到达。只有确定缺图才回到默认底色。
+        _ = LoadCoverAsync(track, artworkUrl, generation, cts.Token);
     }
 
     private async Task LoadCoverAsync(TrackInfo track, Uri? artworkUrl, long generation, CancellationToken ct)
@@ -1746,6 +1802,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         }
         catch (Exception error) when (error is ArgumentException or NotSupportedException or InvalidOperationException or IOException)
         {
+            if (ct.IsCancellationRequested || generation != _coverGeneration || !SameTrackIdentity(_track, track)) return;
             _coverBytes = null;
             _cover.Source = null;
             _coverFromSmtc = false;
@@ -1772,18 +1829,18 @@ internal sealed partial class ClassicLyricsWindow : Window
         _background = background;
         _subdued = subdued;
         var brush = (SolidColorBrush)_panel.Background;
-        brush.BeginAnimation(SolidColorBrush.ColorProperty, null);
         var current = brush.Color;
+        brush.BeginAnimation(SolidColorBrush.ColorProperty, null);
         brush.Color = background;
         var animatePalette = SystemParameters.ClientAreaAnimation && current != background;
         if (animatePalette)
-            brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(current, background, TimeSpan.FromMilliseconds(250))
+            brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(current, background, PaletteDuration)
             {
                 EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
                 FillBehavior = FillBehavior.Stop,
             });
         UpdateEdgeFades(current, background, animatePalette);
-        foreach (var (index, row) in _rows) SetRowVisual(row, index, animate: false);
+        foreach (var (index, row) in _rows) SetRowVisual(row, index, animate: animatePalette && row.IsVisible);
         if (_isShareSelecting) UpdateShareSelectionChrome();
         if (_rows.Count == 0 && _lines.Children.Count > 0 && _lines.Children[0] is LyricRow emptyRow)
         {
@@ -1791,6 +1848,8 @@ internal sealed partial class ClassicLyricsWindow : Window
             SetRowVisual(emptyRow, isActive: false, isPast: false, subdued, animate: false);
         }
     }
+
+    private static readonly TimeSpan PaletteDuration = TimeSpan.FromMilliseconds(420);
 
     private void UpdateEdgeFades(Color from, Color to, bool animate)
     {
@@ -1806,7 +1865,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         stop.Color = to;
         if (animate)
         {
-            stop.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(from, to, TimeSpan.FromMilliseconds(250))
+            stop.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(from, to, PaletteDuration)
             {
                 EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
                 FillBehavior = FillBehavior.Stop,
@@ -2622,6 +2681,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         if (_isFullscreen == fullscreen) return;
         _pressedRowIndex = null;
         _isFullscreen = fullscreen;
+        UpdatePlaybackBar();
         if (fullscreen)
         {
             _wasMaximized = WindowState == WindowState.Maximized;
@@ -2796,6 +2856,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             return Array.Empty<KaraokeSegment>();
 
         var segments = new List<KaraokeSegment>(timeTags.Tags.Count + 4);
+        var boundaries = StringInfo.ParseCombiningCharacters(text);
         var cursor = 0;
         var prevTime = 0.0;
 
@@ -2820,7 +2881,28 @@ internal sealed partial class ClassicLyricsWindow : Window
             while (visibleEnd > visibleStart && char.IsWhiteSpace(text[visibleEnd - 1]))
                 visibleEnd--;
 
-            segments.Add(new KaraokeSegment(visibleStart, visibleEnd, startTime, endTime, IsWhitespace: false));
+            // 同一时间标签内按英文单词和中日韩字形拆分，避免跨行时整段同时变亮。
+            var first = Array.BinarySearch(boundaries, visibleStart);
+            var last = visibleEnd == text.Length ? boundaries.Length : Array.BinarySearch(boundaries, visibleEnd);
+            if (first < 0 || last <= first)
+            {
+                segments.Add(new KaraokeSegment(visibleStart, visibleEnd, startTime, endTime, false));
+            }
+            else
+            {
+                double TimeAt(int i) => startTime + (endTime - startTime) * (i - first) / (last - first);
+                for (int i = first; i < last;)
+                {
+                    var from = i++;
+                    var ch = text[boundaries[from]];
+                    var space = char.IsWhiteSpace(ch);
+                    if (ch < 0x2E80)
+                        while (i < last && text[boundaries[i]] < 0x2E80 && char.IsWhiteSpace(text[boundaries[i]]) == space)
+                            i++;
+                    segments.Add(new KaraokeSegment(boundaries[from], i == last ? visibleEnd : boundaries[i],
+                        TimeAt(from), TimeAt(i), space));
+                }
+            }
 
             if (visibleEnd < end)
                 segments.Add(new KaraokeSegment(visibleEnd, end, endTime, endTime, IsWhitespace: true));
@@ -2832,8 +2914,9 @@ internal sealed partial class ClassicLyricsWindow : Window
             var time = Math.Max(prevTime, double.IsFinite(tag.Time) ? tag.Time : prevTime);
             if (end > cursor)
             {
-                if (end < text.Length && char.IsHighSurrogate(text[end - 1]) && char.IsLowSurrogate(text[end]))
-                    end++;
+                var boundary = Array.BinarySearch(boundaries, end);
+                if (boundary < 0)
+                    end = ~boundary < boundaries.Length ? boundaries[~boundary] : text.Length;
                 AddRange(cursor, end, prevTime, time);
                 cursor = end;
             }
@@ -3146,9 +3229,9 @@ internal sealed partial class ClassicLyricsWindow : Window
 
                     if (_cachedSweepCanSweep)
                     {
-                        var feather = Math.Clamp((_mainSize * 0.35) / _cachedSweepSpanPx, 0.06, 0.28);
-                        var edge0 = Math.Clamp(progress * (1.0 + feather) - feather, 0.0, 1.0);
-                        var edge1 = Math.Clamp(progress * (1.0 + feather), 0.0, 1.0);
+                        var feather = Math.Clamp((_mainSize * 0.42) / _cachedSweepSpanPx, 0.05, 0.36);
+                        var edge0 = progress * (1.0 + feather) - feather;
+                        var edge1 = edge0 + feather;
                         _sweepLitStop!.Offset = edge0;
                         _sweepUnlitStop!.Offset = edge1;
                         if (!ReferenceEquals(run.Foreground, _sweepBrush))

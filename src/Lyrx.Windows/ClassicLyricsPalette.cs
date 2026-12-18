@@ -47,16 +47,28 @@ internal static class ClassicLyricsPalette
             return (Color.FromRgb(51, 51, 51), Color.FromRgb(179, 179, 179));
 
         if (darkVibrant is { } dark)
-            return (FromHsl(dark.Hue, Math.Min(0.84, 0.23 + dark.Saturation * 0.66), 0.36 - dark.Saturation * 0.255),
-                FromHsl(dark.Hue, Math.Clamp(0.94 - dark.Saturation * 0.49, 0.46, 0.70), 1.015 - dark.Saturation * 0.36));
+            return ReadingPalette(dark.Hue, Math.Clamp(dark.Saturation * 0.85, 0.34, 0.74));
         // On a dark canvas, a coherent soft tint reads closer to Encore than a muddy accent.
         if (muted is { } soft)
-            return (FromHsl(soft.Hue, Math.Clamp(soft.Saturation * 1.8, 0.10, 0.28), 0.185),
-                FromHsl(soft.Hue, Math.Clamp(soft.Saturation * 1.7, 0.10, 0.23), 0.79));
+            return ReadingPalette(soft.Hue, Math.Clamp(soft.Saturation * 1.8, 0.10, 0.28));
         if (vibrant is { } strong)
-            return (FromHsl(strong.Hue, Math.Min(0.76, strong.Saturation * 1.3), 0.18),
-                FromHsl(strong.Hue, Math.Clamp(strong.Saturation, 0.18, 0.62), 0.77));
+            return ReadingPalette(strong.Hue, Math.Min(0.74, strong.Saturation * 1.15));
         return (Color.FromRgb(51, 51, 51), Color.FromRgb(179, 179, 179));
+    }
+
+    // 用相对亮度匹配不同色相，避免亮绿刺眼或深蓝接近黑色。
+    private static (Color Background, Color Subdued) ReadingPalette(double hue, double saturation)
+    {
+        var low = 0d;
+        var high = 0.5;
+        for (int i = 0; i < 10; i++)
+        {
+            var mid = (low + high) / 2;
+            if (RelativeLuminance(FromHsl(hue, saturation, mid)) < 0.055) low = mid;
+            else high = mid;
+        }
+        var bg = FromHsl(hue, saturation, high);
+        return (bg, BlendColor(bg, Colors.White, 0.64));
     }
 
     /// <summary>
