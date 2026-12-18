@@ -91,6 +91,9 @@ internal sealed partial class ClassicLyricsWindow
             png.Save(file);
         }
         double lastSize = 0;
+        Require(FollowDuration(760, 750, 4, false) == 0, "large seek should snap");
+        Require(FollowDuration(90, 750, .25, false) < .2, "short line overran next cue");
+        Require(FollowDuration(90, 750, 4, true) < FollowDuration(90, 750, 4, false), "slow seek");
         foreach (var (width, height) in new[]{(480,390),(720,550),(779,600),(780,600),(800,600),(801,600),(1060,750),(1440,900),(1920,1080)})
         {
             root.Measure(new Size(width,height));
@@ -133,6 +136,13 @@ internal sealed partial class ClassicLyricsWindow
             }
             if (width == 1060)
             {
+                for (int j = 0; j < 20; j++)
+                {
+                    _activeIndex = j % 2 == 0 ? pairs.Length - 1 : 5;
+                    FollowActiveLine(false);
+                    root.UpdateLayout();
+                }
+                Require(Math.Abs(y-row.TranslatePoint(new Point(),root).Y)<1, "repeated seeks drifted");
                 var barHeight = _footerBar.ActualHeight;
                 var railWidth = _progress.ActualWidth;
                 _isFullscreen = true;

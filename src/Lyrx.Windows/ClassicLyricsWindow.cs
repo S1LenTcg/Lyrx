@@ -27,7 +27,7 @@ internal sealed partial class ClassicLyricsWindow : Window
     private static readonly Color DefaultBackground = Color.FromRgb(51, 51, 51);
     private static readonly Color DefaultSubdued = Color.FromRgb(179, 179, 179);
     private static readonly Brush Muted = new SolidColorBrush(DefaultSubdued);
-    private static readonly KeySpline ScrollSpline = new(0.16, 1.0, 0.3, 1.0);
+    private static readonly KeySpline ScrollSpline = new(0.24, 0.08, 0.18, 1.0);
     private static readonly IEasingFunction TranslationEase = new CubicEase { EasingMode = EasingMode.EaseOut };
     private static readonly DependencyProperty FollowOffsetProperty = DependencyProperty.Register(
         "FollowOffset", typeof(double), typeof(ClassicLyricsWindow),
@@ -1019,7 +1019,9 @@ internal sealed partial class ClassicLyricsWindow : Window
                 }
                 else
                 {
-                    // 同曲内单句切换、点击歌词跳转、点击或拖动进度条：统一使用平滑过渡动画
+                    // 跳转跨过的行也要切换已唱/未唱状态。
+                    for (int i = Math.Min(previousIndex, index) + 1; i < Math.Max(previousIndex, index); i++)
+                        if (_rows.TryGetValue(i, out var skipped)) SetRowVisual(skipped, i, animate: false);
                     if (_rows.TryGetValue(previousIndex, out var previousRow))
                     {
                         SetRowVisual(previousRow, previousIndex, animate: true);
@@ -1031,10 +1033,10 @@ internal sealed partial class ClassicLyricsWindow : Window
                         AutomationProperties.SetItemStatus(currentRow, "当前歌词");
                     }
                     if (!_manualScroll && !_isAnimatingTranslation)
-                        FollowActiveLine(animate: true, fast: _progress.IsDragging);
+                        FollowActiveLine(animate: true, fast: _progress.IsUserSeeking || _pendingSeekSeconds != null);
                 }
             }
-            _resumeScrollPending = false;
+            _resumeScrollPending = _isAnimatingTranslation;
         }
         else if (!_isShareSelecting && _resumeScrollPending && !_manualScroll && !_isAnimatingTranslation)
         {
@@ -1270,7 +1272,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             _translationAnchorRow = null;
             BeginAnimation(TranslationProgressProperty, null);
             SetCurrentValue(TranslationProgressProperty, target);
-            if (_resumeScrollPending && !_manualScroll) FollowActiveLine(animate: false);
+            if (_resumeScrollPending && !_manualScroll && !_isShareSelecting) FollowActiveLine(fast: true);
         };
         BeginAnimation(TranslationProgressProperty, animation);
     }
@@ -1478,7 +1480,9 @@ internal sealed partial class ClassicLyricsWindow : Window
         var width = _scroll.ActualWidth;
         if (width <= 0) return;
         var size = CurrentMainFontSize();
-        var side = Math.Round(Math.Max(Math.Max(28, width * 0.15 - 48), (width - size * 21) / 2));
+        // 宽屏限制每行字数，窄窗给长句多留一些空间。
+        var side = Math.Round(Math.Max(Math.Clamp(width * 0.15 - 48, 24, width * 0.12 + 24),
+            (width - size * (_chineseLyrics ? 19 : 20.5)) / 2));
         var top = Math.Clamp(_scroll.ActualHeight * 0.12, 44, 112);
         _topFade.Height = Math.Clamp(_scroll.ActualHeight * 0.09, 32, 96);
         _bottomFade.Height = _topFade.Height;
@@ -1586,39 +1590,44 @@ internal sealed partial class ClassicLyricsWindow : Window
         var start = _scroll.VerticalOffset;
         var y = active.Main.TranslatePoint(new Point(0, 0), _scroll).Y;
         // 以双语整组为锚点。短窗口中也要为两行播放控件留出空间。
-        var anchor = Math.Min(_scroll.ViewportHeight * 0.45,
-            (_scroll.ViewportHeight - _footerBar.ActualHeight) * 0.54);
+        var usable = _scroll.ViewportHeight - _footerBar.ActualHeight;
+        var anchor = Math.Min(_scroll.ViewportHeight * 0.45, usable * 0.54);
         var block = active.TextHeight;
-        var top = Math.Max(16, anchor - block / 2);
+        // 换行时限制首行的上下摆动，必要时优先让末行露在底栏上方。
+        var top = Math.Max(12, Math.Min(usable - block - 12, anchor - Math.Min(block, active.Main.FontSize * 2.25) / 2));
         var offset = Math.Clamp(start + y - top, 0, _scroll.ScrollableHeight);
         var distance = Math.Abs(offset - start);
         if (distance <= 1) return;
 
-        if (animate && SystemParameters.ClientAreaAnimation)
+        double nextGap = double.PositiveInfinity;
+        if (_lyrics is { } lyrics && _activeIndex < lyrics.Lines.Count)
         {
-            if (fast)
+            for (int i = _activeIndex + 1; i < lyrics.Lines.Count; i++)
             {
-                var fastSeconds = Math.Clamp(0.18 + Math.Min(distance / 4000.0, 0.08), 0.18, 0.26);
-                var animation = new DoubleAnimation(start, offset, TimeSpan.FromSeconds(fastSeconds))
-                {
-                    EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-                };
-                BeginAnimation(FollowOffsetProperty, animation);
+                if (!_rows.ContainsKey(i)) continue;
+                nextGap = lyrics.Lines[i].Position - lyrics.Lines[_activeIndex].Position;
+                break;
             }
-            else
-            {
-                var durationSeconds = Math.Clamp(0.42 + Math.Min(distance / 1800.0, 0.18), 0.42, 0.60);
-                var duration = TimeSpan.FromSeconds(durationSeconds);
-                var animation = new DoubleAnimationUsingKeyFrames();
-                animation.KeyFrames.Add(new LinearDoubleKeyFrame(start, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-                animation.KeyFrames.Add(new SplineDoubleKeyFrame(offset, KeyTime.FromTimeSpan(duration), ScrollSpline));
-                BeginAnimation(FollowOffsetProperty, animation);
-            }
+        }
+        var seconds = FollowDuration(distance, _scroll.ViewportHeight, nextGap, fast);
+        if (animate && SystemParameters.ClientAreaAnimation && seconds > 0)
+        {
+            var animation = new DoubleAnimationUsingKeyFrames();
+            animation.KeyFrames.Add(new LinearDoubleKeyFrame(start, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            animation.KeyFrames.Add(new SplineDoubleKeyFrame(offset, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(seconds)), ScrollSpline));
+            BeginAnimation(FollowOffsetProperty, animation);
         }
         else
         {
             _scroll.ScrollToVerticalOffset(offset);
         }
+    }
+
+    private static double FollowDuration(double distance, double viewport, double nextGap, bool fast)
+    {
+        if (distance >= viewport * 0.85 || nextGap < 0.1) return 0;
+        var normal = fast ? 0.15 : Math.Clamp(0.29 + distance / 1300, 0.32, 0.48);
+        return nextGap > 0 ? Math.Min(normal, nextGap * 0.72) : normal;
     }
 
     private void CancelScrollAnimation()
@@ -3268,7 +3277,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         }
 
         /// <summary>
-        /// 采用经典的紧凑歌词版式基准（正文 1.2 行高、译文 1.3 行高、0.56 字号行距），
+        /// 正文和译文共用一组节奏，段间留白大于段内行距，
         /// 并支持乘上用户在设置里调整的行距档位倍率。
         /// </summary>
         public void ApplySizing(double mainSize)
@@ -3277,12 +3286,12 @@ internal sealed partial class ClassicLyricsWindow : Window
             _cachedSweepSegment = -1;
             _sweepGeometryDirty = true;
             Main.FontSize = mainSize;
-            Main.LineHeight = mainSize * 1.2 * LineHeightScale;
+            Main.LineHeight = mainSize * 1.24 * LineHeightScale;
             if (_sub is not null)
             {
                 var subSize = Math.Max(14, Math.Round(mainSize * 0.52));
                 _sub.FontSize = subSize;
-                _sub.LineHeight = subSize * 1.3 * LineHeightScale;
+                _sub.LineHeight = subSize * 1.32 * LineHeightScale;
             }
             ApplySpacing(mainSize);
         }
@@ -3308,7 +3317,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             }
 
             _cardBorder.Margin = new Thickness(0);
-            var gap = Math.Max(4, mainSize * 0.56 * GapScale);
+            var gap = Math.Max(4, mainSize * 0.62 * GapScale);
             if (_sub is not null && _slot is not null)
             {
                 _sub.Margin = new Thickness(0, Math.Max(2, Math.Round(mainSize * 0.08)), 0, 0);
