@@ -539,9 +539,13 @@ internal sealed partial class ClassicLyricsWindow : Window
             if (PresentationSource.FromVisual(this) is HwndSource source)
                 source.AddHook(WndProc);
         };
-        Loaded += (_, _) => { UpdatePanelFrame(); ApplyActivePalette(); Refresh(); _timer.Start(); };
+        Loaded += (_, _) => { UpdatePanelFrame(); ApplyActivePalette(); UpdateRefreshTimer(); };
+        StateChanged += (_, _) => UpdateRefreshTimer();
+        IsVisibleChanged += (_, _) => UpdateRefreshTimer();
+        _player.IsPlayingChanged += OnPlayingChanged;
         Closed += (_, _) =>
         {
+            _player.IsPlayingChanged -= OnPlayingChanged;
             _timer.Stop();
             _shareLimitHintTimer?.Stop();
             _transportToastTimer?.Stop();
@@ -733,6 +737,21 @@ internal sealed partial class ClassicLyricsWindow : Window
             hover.Setters.Add(new Setter(BackgroundProperty, hoverBackground));
         template.Triggers.Add(hover);
         return template;
+    }
+
+    private void OnPlayingChanged(bool playing) => Dispatcher.BeginInvoke(UpdateRefreshTimer);
+
+    private void UpdateRefreshTimer()
+    {
+        if (!IsLoaded || !IsVisible || WindowState == WindowState.Minimized)
+        {
+            _timer.Stop();
+            return;
+        }
+        // 暂停时仍需响应外部跳转和封面后补。恢复窗口或开始播放时立即同步一帧。
+        _timer.Interval = TimeSpan.FromMilliseconds(_player.IsPlaying ? 25 : 250);
+        Refresh();
+        _timer.Start();
     }
 
     private void Refresh()
@@ -1288,8 +1307,8 @@ internal sealed partial class ClassicLyricsWindow : Window
                 ExitShareSelectionMode(resumeAutoScroll: false);
             var message = _track is null ? "在你的播放器中播放一首歌" : _status switch
             {
-                LyricsStatusKind.NotFound or LyricsStatusKind.Wrong => "这首歌暂无同步歌词",
-                LyricsStatusKind.HiddenByUser => "这首歌的歌词已隐藏",
+                LyricsStatusKind.NotFound => "暂无同步歌词，可右键选择「搜索歌词」",
+                LyricsStatusKind.Wrong or LyricsStatusKind.HiddenByUser => "歌词已隐藏，可手动搜索并选用其他版本",
                 _ => "正在查找歌词…",
             };
             var emptyRow = NewLine(message);
@@ -1500,7 +1519,7 @@ internal sealed partial class ClassicLyricsWindow : Window
     }
 
     private static bool SameTrackIdentity(TrackInfo? a, TrackInfo? b) =>
-        Services.NowPlayingService.SameTrackIdentity(a, b);
+        ReferenceEquals(a, b) || (Services.NowPlayingService.SameTrackIdentity(a, b) && a?.SameVersion(b) == true);
 
     private void CancelCoverLoad()
     {

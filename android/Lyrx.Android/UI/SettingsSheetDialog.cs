@@ -1038,7 +1038,7 @@ internal static partial class SettingsSheetDialog
 
         var reloadBtn = CreateDarkButton(
             ctx,
-            "清空缓存并重新搜索当前歌曲",
+            "重新搜索当前歌曲（未找到时保留原歌词）",
             TextPrimary,
             () =>
             {

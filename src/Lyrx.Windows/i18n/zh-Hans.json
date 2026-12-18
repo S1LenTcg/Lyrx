@@ -83,6 +83,8 @@
   "search.apply": "应用选定的歌词",
   "search.status.searching": "正在搜索……",
   "search.status.none": "没有结果",
+  "search.status.noTrack": "请先播放歌曲，再打开歌词搜索。",
+  "search.status.changed": "当前曲目或歌词已变化，请重新打开搜索窗口。",
   "search.status.count": "{count, plural, one {# result} other {# results}} （按质量）——选择一项进行预览",
   "search.status.fail": "搜索失败：{error}",
   "editor.title": "编辑歌词 — {track}",

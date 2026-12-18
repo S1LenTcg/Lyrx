@@ -30,11 +30,14 @@ public sealed class LyricsCoordinator : IDisposable
 
     public void SetSearchService(LyricsSearchService search) => _search = search;
 
+    public Task<List<Lyrics>> SearchCandidatesAsync(LyricsSearchRequest request, CancellationToken ct) =>
+        _search.SearchAllAsync(request, ct);
+
     private CancellationTokenSource? _searchCts;
     private int _lastLineIndex = int.MinValue;
 
-    // 最后一次跑完搜索管线的曲目（"标题|歌手"）。同一曲目再次被通知时跳过。
-    private string? _searchedTrackKey;
+    private LyricsCacheIdentity? _searchedTrack;
+    private bool _ambiguousCache;
 
     /// <summary>放弃等待翻译让渡之前的时长（毫秒）。这段时间内没等到就自行翻译。</summary>
     private const int YieldBudgetMs = 8000;
@@ -68,7 +71,7 @@ public sealed class LyricsCoordinator : IDisposable
     /// <summary>返回已确认属于 <paramref name="track"/> 的当前歌词；若切歌瞬间尚未完成切换则回退 null。</summary>
     public Lyrics? LyricsFor(TrackInfo? track) =>
         track is not null
-        && string.Equals(CurrentLyricsTrackKey, LyricsCacheStore.MakeKey(track.Title, track.Artist), StringComparison.Ordinal)
+        && _searchedTrack is { } searched && searched.Matches(track.Identity)
             ? CurrentLyrics
             : null;
 
@@ -213,22 +216,27 @@ public sealed class LyricsCoordinator : IDisposable
         if (_nowPlaying.IsPlaying) _timer.Start();
     }
 
-    private async void OnTrackChanged(TrackInfo? track)
+    private async void OnTrackChanged(TrackInfo? track, bool forceRefresh = false)
     {
-        // 标题、歌手不变就不再搜索。播放源会补上时长、专辑等元数据，
-        // 并因此再通知一次曲目变更（TrackInfo 是 record，那些字段也必须相同才算同一个值），
-        // 每次都重跑管线的话，**对歌词服务器与提供者会发出两次相同请求**
-        // （实测：Android 上间隔 1~8 秒的重复查询）。显示状态仍然照常刷新。
-        var trackKey = track is null ? null : LyricsCacheStore.MakeKey(track.Title, track.Artist);
-        if (trackKey is not null && trackKey == _searchedTrackKey)
+        // 元数据后补不重复联网。已有专辑或时长明确冲突时重新匹配版本。
+        var identity = track?.Identity;
+        if (!forceRefresh && identity is { } incoming && _searchedTrack is { } previous && previous.Matches(incoming)
+            && !(_ambiguousCache && previous.WithMissingFrom(incoming) != previous))
         {
-            EmitState(); // 反映时长、专辑等变更过的元数据
+            var updated = previous.WithMissingFrom(incoming);
+            _searchedTrack = updated;
+            try { Cache?.CompleteMetadata(previous, updated); }
+            catch (Exception e) { Log?.Invoke($"[cache] 补充版本信息失败: {e.Message}"); }
+            EmitState();
             return;
         }
-        _searchedTrackKey = trackKey;
+        var fallback = forceRefresh ? LyricsFor(track) : null;
+        _ambiguousCache = false;
+        _searchedTrack = identity;
+        var trackKey = identity?.SongKey;
 
         _searchCts?.Cancel();
-        SetCurrentLyrics(null, null);
+        SetCurrentLyrics(fallback, trackKey);
         _lastLineIndex = int.MinValue;
         _currentLine = null;
         _currentLineStartedAt = null;
@@ -268,7 +276,14 @@ public sealed class LyricsCoordinator : IDisposable
         // 1) 缓存命中就跳过网络搜索；若目标为中文且旧缓存尚无译文、尚未用当前歌词源集合验证过，
         //    先暂存作离线回退，仅重新检索一次；用户手动选择/编辑或本身为中文歌词则直接命中缓存。
         Lyrics? cached = null;
-        try { cached = Cache?.Get(track.Title, track.Artist); }
+        try
+        {
+            if (Cache is { } cache)
+            {
+                cached = cache.Get(track.Identity, out var resolved, out _ambiguousCache);
+                if (cached is not null) _searchedTrack = resolved;
+            }
+        }
         catch (Exception e) { Log?.Invoke($"[cache] 读取失败，继续搜索: {e.Message}"); }
         if (cached is not null && (cached.HasDisplayableLine() || cached.Metadata.IsManualSelection))
         {
@@ -284,7 +299,7 @@ public sealed class LyricsCoordinator : IDisposable
                 || IsMostlyChinese(cached)
                 || cacheCheckedForCurrentSources;
 
-            if (canUseCachedDirectly)
+            if (!forceRefresh && canUseCachedDirectly)
             {
                 SetCurrentLyrics(cached, trackKey);
                 _lastLineIndex = int.MinValue;
@@ -319,7 +334,7 @@ public sealed class LyricsCoordinator : IDisposable
         // 1-b) 询问歌词服务器（个人服务器）——直接接收其他设备已找到的歌词与译文。
         //      失败·无法连接·未命中都算未命中，自然流入下面的提供者搜索。
         var yielding = false;
-        if (RemoteCache is { } remoteCache)
+        if (!forceRefresh && RemoteCache is { } remoteCache)
         {
             var remoteCts = new CancellationTokenSource();
             _searchCts = remoteCts;
@@ -336,7 +351,7 @@ public sealed class LyricsCoordinator : IDisposable
                 SetCurrentLyrics(remote, trackKey);
                 _lastLineIndex = int.MinValue;
                 // 提升为本地缓存——此后无需服务器（离线也行）即可立即显示。
-                try { Cache?.Set(track.Title, track.Artist, remote); }
+                try { Cache?.Set(track.Identity, remote); }
                 catch (Exception e) { Log?.Invoke($"[server] 本地提升失败: {e.Message}"); }
 
                 RaiseStatus(new LyricsStatus(
@@ -365,9 +380,26 @@ public sealed class LyricsCoordinator : IDisposable
             }
         }
 
-        RaiseStatus(new LyricsStatus(LyricsStatusKind.Searching, track.ToString()));
         var cts = new CancellationTokenSource();
         _searchCts = cts;
+        RaiseStatus(new LyricsStatus(LyricsStatusKind.Searching, track.ToString()));
+
+        void RestoreAfterMiss()
+        {
+            if (cts.IsCancellationRequested) return;
+            var previousLyrics = fallback ?? fallbackCached;
+            if (previousLyrics is null)
+            {
+                RaiseStatus(new LyricsStatus(LyricsStatusKind.NotFound, track.ToString()));
+                return;
+            }
+            SetCurrentLyrics(previousLyrics, trackKey);
+            _lastLineIndex = int.MinValue;
+            var service = previousLyrics.Metadata.ServiceName;
+            var kind = service == "用户编辑" ? LyricsStatusKind.Edited
+                : previousLyrics.Metadata.IsManualSelection ? LyricsStatusKind.Manual : LyricsStatusKind.Cache;
+            RaiseStatus(new LyricsStatus(kind, track.ToString(), service));
+        }
 
         try
         {
@@ -404,8 +436,14 @@ public sealed class LyricsCoordinator : IDisposable
             if (!cts.Token.IsCancellationRequested)
                 TrackLyricsSearch(request, diagnostics);
 
+            if (cts.IsCancellationRequested) return;
+            if (forceRefresh && double.IsNegativeInfinity(bestScore))
+            {
+                RestoreAfterMiss();
+                return;
+            }
             var restoredFromFallback = false;
-            if (CurrentLyrics is null && fallbackCached is not null && !cts.Token.IsCancellationRequested)
+            if (CurrentLyrics is null && fallbackCached is not null)
             {
                 SetCurrentLyrics(fallbackCached, trackKey);
                 _lastLineIndex = int.MinValue;
@@ -456,7 +494,7 @@ public sealed class LyricsCoordinator : IDisposable
                 Task? upload = null;
                 try
                 {
-                    Cache?.Set(track.Title, track.Artist, CurrentLyrics);
+                    Cache?.Set(_searchedTrack ?? track.Identity, CurrentLyrics);
                     Log?.Invoke($"[cache] 保存: {track}");
                     // 同时上传到歌词服务器，避免其他设备重新搜索、重新翻译（失败忽略）。
                     // 刚刚从服务器接收并使用的（让出）不再回传——否则同样内容
@@ -486,6 +524,7 @@ public sealed class LyricsCoordinator : IDisposable
         catch (Exception e)
         {
             Log?.Invoke($"[search] 异常: {e.GetType().Name}: {e.Message}");
+            if (forceRefresh || CurrentLyrics is null) RestoreAfterMiss();
         }
     }
 
@@ -506,7 +545,7 @@ public sealed class LyricsCoordinator : IDisposable
         });
 
         SuppressedTrackKeys.Add(LyricsCacheStore.MakeKey(track.Title, track.Artist));
-        try { Cache?.Remove(track.Title, track.Artist); }
+        try { Cache?.Remove(track.Identity); }
         catch (Exception e) { Log?.Invoke($"[wrong] 缓存移除失败: {e.Message}"); }
 
         _searchCts?.Cancel();
@@ -527,55 +566,50 @@ public sealed class LyricsCoordinator : IDisposable
             SuppressedTracksChanged?.Invoke();
     }
 
-    /// <summary>解除当前曲目的本地缓存与抑制，并重新从在线歌词源搜索。</summary>
+    /// <summary>绕过缓存重新搜索，只有获得可用的新版本才替换原记录。</summary>
     public void ReloadCurrentTrackLyrics()
     {
         if (CurrentTrack is not { } track) return;
         Unsuppress(track);
-        try { Cache?.Remove(track.Title, track.Artist); } catch { }
-        _searchedTrackKey = null;
-        OnTrackChanged(track);
+        OnTrackChanged(track, forceRefresh: true);
     }
 
     /// <summary>应用外部（如手动搜索）选定的歌词并刷新缓存。</summary>
-    public async Task UseLyricsAsync(Lyrics lyrics)
+    public async Task<bool> UseLyricsAsync(TrackInfo target, Lyrics lyrics)
     {
+        if (_ambiguousCache || CurrentTrack is not { } active || !target.SameVersion(active) || _searchedTrack is not { } identity
+            || !identity.Matches(active.Identity) || !identity.Matches(target.Identity) || !lyrics.HasDisplayableLine()) return false;
         _searchCts?.Cancel();
         var cts = new CancellationTokenSource();
         _searchCts = cts;
 
-        Unsuppress(CurrentTrack); // 用户亲自选择的歌词，解除抑制
+        Unsuppress(target);
         lyrics.Metadata.IsManualSelection = true;
         lyrics.Metadata.CheckedSources = _search.SourceSignature;
 
-        var key = CurrentTrack is { } currentTrack
-            ? LyricsCacheStore.MakeKey(currentTrack.Title, currentTrack.Artist)
-            : null;
-        SetCurrentLyrics(lyrics, key);
+        SetCurrentLyrics(lyrics, identity.SongKey);
         _lastLineIndex = int.MinValue;
         RaiseStatus(new LyricsStatus(
-            LyricsStatusKind.Manual, CurrentTrack?.ToString() ?? "", lyrics.Metadata.ServiceName ?? ""));
+            LyricsStatusKind.Manual, target.ToString(), lyrics.Metadata.ServiceName ?? ""));
         await TranslateAsync(lyrics, cts.Token);
-        if (CurrentTrack is { } track && !cts.Token.IsCancellationRequested)
-        {
-            Cache?.Set(track.Title, track.Artist, lyrics);
-            _ = RemoteCache?.SetAsync(track.Title, track.Artist, lyrics); // 手动选定的版本也共享
-        }
+        if (cts.IsCancellationRequested || !ReferenceEquals(LyricsFor(CurrentTrack), lyrics)) return false;
+        Cache?.Set(_searchedTrack ?? identity, lyrics);
+        _ = RemoteCache?.SetAsync(target.Title, target.Artist, lyrics);
+        return true;
     }
 
     /// <summary>
     /// 把编辑后的歌词存入缓存（来源=用户编辑），若仍是同一曲目则立即生效。
     /// 不运行机器翻译（MT），以免覆盖用户修正过的译文。
     /// </summary>
-    public void SaveEditedLyrics(TrackInfo track, Lyrics lyrics)
+    public bool SaveEditedLyrics(TrackInfo track, Lyrics lyrics)
     {
-        Unsuppress(track); // 编辑并保存过的曲目，解除抑制
         lyrics.Metadata.ServiceName = "用户编辑";
         lyrics.Metadata.IsManualSelection = true;
         lyrics.Metadata.CheckedSources = _search.SourceSignature;
         try
         {
-            Cache?.Set(track.Title, track.Artist, lyrics);
+            Cache?.Set(track.Identity, lyrics);
             Log?.Invoke($"[edit] 保存: {track}");
             // 编辑版本在服务器上以 origin=user 保护，其他设备的自动搜索无法覆盖。
             _ = RemoteCache?.SetAsync(track.Title, track.Artist, lyrics);
@@ -583,15 +617,18 @@ public sealed class LyricsCoordinator : IDisposable
         catch (Exception e)
         {
             Log?.Invoke($"[edit] 保存失败: {e.Message}");
+            return false;
         }
 
-        if (CurrentTrack is { } cur && cur.Title == track.Title && cur.Artist == track.Artist)
+        Unsuppress(track);
+        if (track.SameVersion(CurrentTrack) && _searchedTrack is { } active && active.Matches(track.Identity))
         {
             _searchCts?.Cancel(); // 避免进行中的搜索覆盖编辑版本
             SetCurrentLyrics(lyrics, LyricsCacheStore.MakeKey(track.Title, track.Artist));
             _lastLineIndex = int.MinValue; // 重新发布当前行
             RaiseStatus(new LyricsStatus(LyricsStatusKind.Edited, track.ToString()));
         }
+        return true;
     }
 
     /// <summary>
@@ -623,7 +660,7 @@ public sealed class LyricsCoordinator : IDisposable
                         SetCurrentLyrics(candidate, LyricsCacheStore.MakeKey(track.Title, track.Artist));
                         lyrics = candidate;
                         _lastLineIndex = int.MinValue;
-                        try { Cache?.Set(track.Title, track.Artist, candidate); } catch { }
+                        try { Cache?.Set(track.Identity, candidate); } catch { }
                         RaiseStatus(new LyricsStatus(
                             LyricsStatusKind.Found, track.ToString(), candidate.Metadata.ServiceName ?? "", candidate.Quality()));
                         break;
@@ -820,7 +857,7 @@ public sealed class LyricsCoordinator : IDisposable
 
             SetCurrentLyrics(shared, CurrentLyricsTrackKey);
             _lastLineIndex = int.MinValue; // 带着已补上的译文重新发布
-            try { Cache?.Set(track.Title, track.Artist, shared); }
+            try { Cache?.Set(track.Identity, shared); }
             catch (Exception e) { Log?.Invoke($"[server] 服务器译文缓存保存失败: {e.Message}"); }
             SetTranslationStatus(TranslationDisplayStatus.Cache);
             Log?.Invoke($"[server] 已取用服务器译文——{track}");
@@ -838,12 +875,12 @@ public sealed class LyricsCoordinator : IDisposable
     /// </summary>
     private void PersistTranslated(Lyrics lyrics)
     {
-        if (!ReferenceEquals(CurrentLyrics, lyrics)) return;
         if (CurrentTrack is not { } track) return;
+        if (!ReferenceEquals(LyricsFor(track), lyrics)) return;
 
         try
         {
-            Cache?.Set(track.Title, track.Artist, lyrics);
+            Cache?.Set(_searchedTrack ?? track.Identity, lyrics);
             _ = RemoteCache?.SetAsync(track.Title, track.Artist, lyrics);
             Log?.Invoke($"[translate] 已应用补充翻译: {track}");
         }

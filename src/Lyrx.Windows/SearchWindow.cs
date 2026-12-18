@@ -16,6 +16,7 @@ namespace Musebase.Windows;
 public sealed class SearchWindow : Window
 {
     private readonly LyricsCoordinator _coordinator;
+    private readonly TrackInfo? _target;
     private readonly TextBox _titleBox;
     private readonly TextBox _artistBox;
     private readonly ListView _resultList;
@@ -31,6 +32,7 @@ public sealed class SearchWindow : Window
     public SearchWindow(LyricsCoordinator coordinator)
     {
         _coordinator = coordinator;
+        _target = coordinator.CurrentTrack;
 
         Title = Loc.T("search.title");
         Width = 900;
@@ -38,8 +40,8 @@ public sealed class SearchWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = ClassicLyricsFonts.Body;
 
-        _titleBox = new TextBox { Text = coordinator.CurrentTrack?.Title ?? "", MinWidth = 200, Margin = new Thickness(4, 0, 12, 0) };
-        _artistBox = new TextBox { Text = coordinator.CurrentTrack?.Artist ?? "", MinWidth = 150, Margin = new Thickness(4, 0, 12, 0) };
+        _titleBox = new TextBox { Text = _target?.Title ?? "", MinWidth = 200, Margin = new Thickness(4, 0, 12, 0) };
+        _artistBox = new TextBox { Text = _target?.Artist ?? "", MinWidth = 150, Margin = new Thickness(4, 0, 12, 0) };
         _searchButton = new Button { Content = Loc.T("search.button"), Width = 80, IsDefault = true };
         _searchButton.Click += async (_, _) => await RunSearchAsync();
 
@@ -110,19 +112,37 @@ public sealed class SearchWindow : Window
         root.Children.Add(centerGrid);
         Content = root;
 
-        Closed += (_, _) => _cts?.Cancel();
+        _coordinator.StatusChanged += OnStatusChanged;
+        Closed += (_, _) =>
+        {
+            _coordinator.StatusChanged -= OnStatusChanged;
+            _cts?.Cancel();
+        };
         // 打开即搜索当前歌曲
         Loaded += async (_, _) =>
         {
-            if (_titleBox.Text.Trim().Length > 0) await RunSearchAsync();
+            if (CheckTarget() && _titleBox.Text.Trim().Length > 0) await RunSearchAsync();
         };
+    }
+
+    private void OnStatusChanged(LyricsStatus _) => CheckTarget();
+
+    private bool CheckTarget()
+    {
+        if (_target?.SameVersion(_coordinator.CurrentTrack) == true) return true;
+        _cts?.Cancel();
+        _resultList.ItemsSource = null;
+        _applyButton.IsEnabled = false;
+        _searchButton.IsEnabled = false;
+        _statusText.Text = Loc.T(_target is null ? "search.status.noTrack" : "search.status.changed");
+        return false;
     }
 
     private async Task RunSearchAsync()
     {
         var title = _titleBox.Text.Trim();
         var artist = _artistBox.Text.Trim();
-        if (title.Length == 0) return;
+        if (title.Length == 0 || !CheckTarget()) return;
 
         _cts?.Cancel();
         var cts = new CancellationTokenSource();
@@ -136,9 +156,9 @@ public sealed class SearchWindow : Window
         try
         {
             var request = LyricsSearchRequest.ByInfo(
-                title, artist, _coordinator.CurrentTrack?.Duration?.TotalSeconds ?? 0, limit: 6);
-            var service = new LyricsSearchService();
-            var results = await service.SearchAllAsync(request, cts.Token);
+                title, artist, _target?.Duration?.TotalSeconds ?? 0, limit: 6);
+            var results = await _coordinator.SearchCandidatesAsync(request, cts.Token);
+            if (cts.IsCancellationRequested || !CheckTarget()) return;
 
             _resultList.ItemsSource = results.Select(l => new ResultRow(
                 l,
@@ -165,7 +185,7 @@ public sealed class SearchWindow : Window
         }
         finally
         {
-            _searchButton.IsEnabled = true;
+            if (!cts.IsCancellationRequested) _searchButton.IsEnabled = true;
         }
     }
 
@@ -190,8 +210,18 @@ public sealed class SearchWindow : Window
 
     private async Task ApplySelectedAsync()
     {
-        if (_resultList.SelectedItem is not ResultRow row) return;
-        await _coordinator.UseLyricsAsync(row.Lyrics);
-        Close();
+        if (!_applyButton.IsEnabled || !CheckTarget() || _target is null || _resultList.SelectedItem is not ResultRow row) return;
+        _applyButton.IsEnabled = false;
+        _resultList.IsEnabled = _searchButton.IsEnabled = false;
+        try
+        {
+            if (await _coordinator.UseLyricsAsync(_target, row.Lyrics)) Close();
+            else _statusText.Text = Loc.T("search.status.changed");
+        }
+        catch (Exception e)
+        {
+            _statusText.Text = Loc.T("search.status.fail", ("error", e.Message));
+            if (CheckTarget()) _resultList.IsEnabled = _searchButton.IsEnabled = _applyButton.IsEnabled = true;
+        }
     }
 }

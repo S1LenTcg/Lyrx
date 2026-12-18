@@ -124,6 +124,7 @@ Verify(engine.CurrentStatus?.Kind == LyricsStatusKind.HiddenByUser &&
     engine.CurrentTranslationStatus == TranslationDisplayStatus.None, "late translation cannot overwrite the new status");
 if (failures.Count != 0) throw new Exception(string.Join(", ", failures));
 await SearchRecoveryTests.RunAsync();
+await LyricsSafetyTests.RunAsync();
 Console.WriteLine("Track switch and status bar line checks passed.");
 
 sealed class SwitchingTranslator(Action switchTrack) : ITranslator
@@ -178,12 +179,12 @@ sealed class Player : INowPlayingSource
     private (long Position, long Clock) _anchor;
 
     internal void Report(long now, string title, long position, long timestamp, bool playing = true,
-        string artist = "Artist")
+        string artist = "Artist", string album = "", int? durationSeconds = null)
     {
         Now = now;
         var previous = CurrentTrack;
         var wasPlaying = IsPlaying;
-        CurrentTrack = new(title, artist, "", TimeSpan.FromSeconds(title == "Long" ? 180 : 60),
+        CurrentTrack = new(title, artist, album, TimeSpan.FromSeconds(durationSeconds ?? (title == "Long" ? 180 : 60)),
             "com.netease.cloudmusic");
         IsPlaying = playing;
         _anchor = Clock.Observe(title, position, timestamp, playing, 1, now,

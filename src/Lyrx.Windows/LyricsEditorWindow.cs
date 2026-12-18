@@ -20,13 +20,13 @@ public sealed class LyricsEditorWindow : Window
     private readonly TextBlock _status;
     private readonly CheckBox _simpleToggle;
     private readonly ComboBox _langCombo;
-    private readonly Action<Lyrics> _onSaved;
+    private readonly Func<Lyrics, bool> _onSaved;
 
     private Lyrics _working;         // 编辑目标模型
     private string _selectedTag = LineAttachments.TagTranslationPrefix;
     private bool _suppress;          // 程序性改动时忽略事件
 
-    public LyricsEditorWindow(string trackLabel, Lyrics lyrics, Action<Lyrics> onSaved)
+    public LyricsEditorWindow(string trackLabel, Lyrics lyrics, Func<Lyrics, bool> onSaved)
     {
         _working = lyrics;
         _onSaved = onSaved;
@@ -91,8 +91,8 @@ public sealed class LyricsEditorWindow : Window
         save.Click += (_, _) =>
         {
             if (!CaptureEdits()) return;
-            _onSaved(_working);
-            Close();
+            if (_onSaved(_working)) Close();
+            else _status.Text = "未能保存，请检查歌曲版本信息和本地存储。编辑内容已保留。";
         };
         cancel.Click += (_, _) => Close();
         _simpleToggle.Checked += (_, _) => UpdateHint();

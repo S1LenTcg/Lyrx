@@ -3,6 +3,11 @@ namespace Musebase.Engine;
 /// <summary>当前播放歌曲信息(与平台无关的输入契约)。</summary>
 public sealed record TrackInfo(string Title, string Artist, string Album, TimeSpan? Duration, string SourceAppId)
 {
+    internal Core.Search.LyricsCacheIdentity Identity =>
+        Core.Search.LyricsCacheIdentity.Create(Title, Artist, Album, Duration);
+
+    public bool SameVersion(TrackInfo? other) => other is not null && Identity.Matches(other.Identity);
+
     public override string ToString() =>
         string.IsNullOrEmpty(Artist) ? Title : $"{Artist} - {Title}";
 }

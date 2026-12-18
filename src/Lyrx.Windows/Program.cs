@@ -177,7 +177,7 @@ internal static class Program
             void OpenSearch() => new SearchWindow(coordinator).Show();
             void OpenLyricsEditor()
             {
-                if (coordinator.CurrentLyrics is not { } lyrics || coordinator.CurrentTrack is not { } track) return;
+                if (coordinator.CurrentTrack is not { } track || coordinator.LyricsFor(track) is not { } lyrics) return;
                 if (editorWindow is { IsLoaded: true })
                 {
                     editorWindow.Activate();
@@ -191,7 +191,7 @@ internal static class Program
 
             void ExportLrc()
             {
-                if (coordinator.CurrentLyrics is not { } lyrics || coordinator.CurrentTrack is not { } track) return;
+                if (coordinator.CurrentTrack is not { } track || coordinator.LyricsFor(track) is not { } lyrics) return;
                 var dialog = new Microsoft.Win32.SaveFileDialog
                 {
                     Filter = Loc.T("export.filter"),

@@ -3199,8 +3199,8 @@ public sealed class MainActivity : Activity
                 ? "在你的播放器中播放一首歌"
                 : status switch
                 {
-                    LyricsStatusKind.NotFound or LyricsStatusKind.Wrong => "这首歌暂无同步歌词",
-                    LyricsStatusKind.HiddenByUser => "这首歌的歌词已隐藏",
+                    LyricsStatusKind.NotFound => "暂无同步歌词，可在设置中重新搜索",
+                    LyricsStatusKind.Wrong or LyricsStatusKind.HiddenByUser => "歌词已隐藏，可在设置中重新搜索以恢复",
                     _ => "正在查找歌词…",
                 };
 
@@ -3208,8 +3208,7 @@ public sealed class MainActivity : Activity
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null) return false;
-        return string.Equals(a.Title, b.Title, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(a.Artist, b.Artist, StringComparison.OrdinalIgnoreCase);
+        return a.SameVersion(b);
     }
 
     private static bool IsMostlyLatin(Lyrics lyrics)
