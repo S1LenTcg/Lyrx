@@ -59,7 +59,7 @@ internal sealed partial class ClassicLyricsWindow
             return line;
         }).ToList());
         _title.Text = "Last Light"; _artist.Text = "Lyrx Studio";
-        _elapsed.Text = "1:18"; _remaining.Text = "−2:16";
+        _elapsed.Text = "1:18"; _duration.Text = "3:34";
         _progress.Maximum = 214; _progress.Value = 78;
         UpdateTransport(new TransportState(new PlaybackControls(true,true,true),true,true,false,null,true,true));
         var cover = new DrawingVisual();
@@ -107,10 +107,43 @@ internal sealed partial class ClassicLyricsWindow
             Console.WriteLine($"{width} x {height} font={size} center={center:F1} line={y:F1} bar={_footerBar.ActualHeight}");
             Require(y > 0 && y + row.TextHeight <= height - _footerBar.ActualHeight, "current line behind toolbar");
             Require(Math.Abs(center-width/2.0)<2,"transport off center");
+            Require(_footerBar.Background == Brushes.Black && _title.FontWeight == FontWeights.Bold, "classic bar styling changed");
+            if (width >= 780) Require(Math.Abs(_footerBar.ActualHeight - 88) < 1, "unexpected playback bar height");
             if (width == 801) Require(Math.Abs(size-lastSize) <= .5, "font jump");
             lastSize = size;
             _pointerInside = true; UpdatePlaybackBar(true);
             if (width is 480 or 1060 or 1440) Render($"with-bar-{width}",width,height);
+            if (width is 480 or 780 or 1060)
+            {
+                _coordinator.TrackOffsetSeconds = -12.35;
+                UpdateOffsetButton();
+                root.UpdateLayout();
+                var offsetLeft = _offsetBtn.TranslatePoint(new Point(), root).X;
+                var titleRight = _title.TranslatePoint(new Point(_title.ActualWidth, 0), root).X;
+                var timeRight = _duration.TranslatePoint(new Point(_duration.ActualWidth, 0), root).X;
+                Require(_offsetBadge.Visibility == Visibility.Visible && _offsetBadge.ActualWidth > 0, "offset badge missing");
+                if (width == 780) Render("with-offset-780",width,height);
+                Require(offsetLeft > (width < 780 ? titleRight : timeRight),
+                    $"offset overlaps controls at {width}, offset={offsetLeft} title={titleRight} duration={timeRight}");
+                Require(Math.Abs(_play.TranslatePoint(new Point(_play.ActualWidth/2,0),root).X-width/2.0)<2,
+                    "offset shifted playback controls");
+                _coordinator.TrackOffsetSeconds = 0;
+                UpdateOffsetButton();
+                root.UpdateLayout();
+            }
+            if (width == 1060)
+            {
+                var barHeight = _footerBar.ActualHeight;
+                var railWidth = _progress.ActualWidth;
+                _isFullscreen = true;
+                _relayoutFooter?.Invoke();
+                root.UpdateLayout();
+                Require(_footerBar.ActualHeight == barHeight && _progress.ActualWidth == railWidth,
+                    "fullscreen changed playback bar layout");
+                _isFullscreen = false;
+                _relayoutFooter?.Invoke();
+                root.UpdateLayout();
+            }
             _pointerInside = false; UpdatePlaybackBar(true);
             Require(_playbackLayer.Opacity == 0 && !_playbackLayer.IsHitTestVisible, "hidden playback bar intercepts clicks");
             if (width is 480 or 1060 or 1440) Render($"lyrics-{width}", width,height);

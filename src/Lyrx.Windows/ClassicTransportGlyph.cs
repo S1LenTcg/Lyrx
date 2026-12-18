@@ -40,9 +40,8 @@ internal sealed class ClassicTransportGlyph : FrameworkElement
     private static readonly Geometry Shuffle = Shape("M3 6 H6 C9 6 10 9 12 12 C14 15 15 18 18 18 H21 M18 15 L21 18 18 21 M3 18 H6 C9 18 10 15 12 12 C14 9 15 6 18 6 H21 M18 3 L21 6 18 9");
     private static readonly Geometry Repeat = Shape("M18.5 5.5 H7 A4 4 0 0 0 3 9.5 V12 M16 2.5 L19 5.5 16 8.5 M5.5 18.5 H17 A4 4 0 0 0 21 14.5 V12 M8 15.5 L5 18.5 8 21.5");
     private static readonly Geometry One = Shape("M10.4 11 L12.3 9.8 V14.8");
-    private static readonly Brush BadgeInk = new SolidColorBrush(Color.FromRgb(18, 18, 18));
     private static readonly Geometry Sync = Shape("M2 9 V15 M7 5 V19 M12 1.5 V22.5 M17 5 V19 M22 9 V15");
-    private static readonly Geometry Translate = Shape("M9.2 4.5 V6.8 M4.8 6.8 H13.6 M11.8 6.8 C11 10.1 8.8 12.4 5 14 M6.8 8.2 C8.3 10.7 10.4 12.6 13.4 14 M12.4 19.2 L15.7 10.8 L19 19.2 M13.4 16.6 H18");
+    private static readonly Geometry Translate = Shape("M8 2 V5 M2 5 H14 M12 5 Q10 13 3 16 M5 7 Q7 12 12 14 M12 21 L17 10 L22 21 M14 17 H20");
     private static readonly Geometry Settings = Shape("M5 8 H11 M15 8 H19 M13 6 A2 2 0 1 1 12.99 6 M5 16 H9 M13 16 H19 M11 14 A2 2 0 1 1 10.99 14");
     private static readonly Geometry Minimize = Shape("M6 12 H18");
     private static readonly Geometry Fullscreen = Shape("M14 5 H19 V10 M19 5 L13.5 10.5 M10 19 H5 V14 M5 19 L10.5 13.5");
@@ -100,31 +99,15 @@ internal sealed class ClassicTransportGlyph : FrameworkElement
             drawing.Pop();
             return;
         }
-        if (_icon == ClassicTransportIcon.Translate)
-        {
-            drawing.PushTransform(new TranslateTransform(2.3, 6.2));
-            drawing.PushTransform(new ScaleTransform(0.77, 0.77));
-            if (_active)
-            {
-                drawing.DrawRoundedRectangle(ClassicPlaybackSlider.Accent, null, new Rect(2.5, 2.5, 19, 19), 3.2, 3.2);
-                drawing.DrawGeometry(null, Stroke(BadgeInk, 1.75), Translate);
-            }
-            else
-            {
-                drawing.DrawGeometry(null, Stroke(Tint, 1.75), Translate);
-            }
-            drawing.Pop();
-            drawing.Pop();
-            return;
-        }
-
         var w = ActualWidth > 0 ? ActualWidth : Width;
         var h = ActualHeight > 0 ? ActualHeight : Height;
-        var isDefaultToolbarBox = Math.Abs(w - 23) < 0.5 && Math.Abs(h - 32) < 0.5;
+        // Use the requested size so DPI rounding cannot suppress the active dot.
+        var isDefaultToolbarBox = Width == 23 && Height == 32;
         if (isDefaultToolbarBox)
         {
-            drawing.PushTransform(new TranslateTransform(2.3, 6.2));
-            drawing.PushTransform(new ScaleTransform(0.77, 0.77));
+            var size = _icon == ClassicTransportIcon.Close ? 18.5 : 20;
+            drawing.PushTransform(new TranslateTransform((w - size) / 2, (h - size) / 2));
+            drawing.PushTransform(new ScaleTransform(size / 24, size / 24));
         }
         else
         {
@@ -141,6 +124,7 @@ internal sealed class ClassicTransportGlyph : FrameworkElement
             case ClassicTransportIcon.Previous: drawing.DrawGeometry(ink, null, Previous); break;
             case ClassicTransportIcon.Next: drawing.DrawGeometry(ink, null, Next); break;
             case ClassicTransportIcon.Shuffle: drawing.DrawGeometry(null, Stroke(ink), Shuffle); break;
+            case ClassicTransportIcon.Translate: drawing.DrawGeometry(null, Stroke(ink, 1.75), Translate); break;
             case ClassicTransportIcon.Settings: drawing.DrawGeometry(null, Stroke(ink), Settings); break;
             case ClassicTransportIcon.Minimize: drawing.DrawGeometry(null, Stroke(ink, isDefaultToolbarBox ? 2 : 2.3), Minimize); break;
             case ClassicTransportIcon.Fullscreen: drawing.DrawGeometry(null, Stroke(ink), Fullscreen); break;
@@ -195,7 +179,7 @@ internal sealed class ClassicTransportGlyph : FrameworkElement
         }
         drawing.Pop();
         drawing.Pop();
-        if (_active && isDefaultToolbarBox) drawing.DrawEllipse(ink, null, new Point(11.5, 29), 2, 2);
+        if (_active && isDefaultToolbarBox) drawing.DrawEllipse(ink, null, new Point(w / 2, h - 2), 2, 2);
     }
 
     private static Geometry Shape(string path)

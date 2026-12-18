@@ -488,7 +488,7 @@ internal sealed class ClassicPlaybackSlider : Slider
         {
             drawing.DrawRoundedRectangle(isFocused ? FocusedRail : Rail, null, new Rect(RailInset, y - trackHeight / 2.0, width, trackHeight), trackHeight / 2.0, trackHeight / 2.0);
             if (end > RailInset)
-                drawing.DrawRoundedRectangle(Accent, null, new Rect(RailInset, y - trackHeight / 2.0, end - RailInset, trackHeight), trackHeight / 2.0, trackHeight / 2.0);
+                drawing.DrawRoundedRectangle(hoverT > 0 ? Accent : Brushes.White, null, new Rect(RailInset, y - trackHeight / 2.0, end - RailInset, trackHeight), trackHeight / 2.0, trackHeight / 2.0);
 
             // 鼠标悬停、拖拽或键盘聚焦时，滑块平滑放大出现
             var baseThumbRadius = isFocused ? 5.0 : 5.5;

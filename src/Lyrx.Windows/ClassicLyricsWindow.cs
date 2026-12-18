@@ -65,10 +65,10 @@ internal sealed partial class ClassicLyricsWindow : Window
     private readonly TextBlock _transportToastText;
     private DispatcherTimer? _transportToastTimer;
     private DispatcherTimer? _captionHideTimer;
-    private readonly TextBlock _title = TrackLabel(Brushes.White, 14, 18);
-    private readonly TextBlock _artist = TrackLabel(Muted, 12, 16);
+    private readonly TextBlock _title = TrackLabel(Brushes.White, FontWeights.Bold);
+    private readonly TextBlock _artist = TrackLabel(Muted, FontWeights.Normal);
     private readonly TextBlock _elapsed = TimeLabel(TextAlignment.Right);
-    private readonly TextBlock _remaining = TimeLabel(TextAlignment.Left);
+    private readonly TextBlock _duration = TimeLabel(TextAlignment.Left);
     private readonly Image _cover = new() { Stretch = Stretch.UniformToFill };
     private readonly ClassicPlaybackSlider _progress = new();
     private readonly Button _shuffle;
@@ -193,7 +193,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         _footerBar = new Border
         {
             Child = footer,
-            Background = Chrome,
+            Background = Brushes.Black,
             BorderThickness = new Thickness(0),
             UseLayoutRounding = true,
         };
@@ -209,11 +209,12 @@ internal sealed partial class ClassicLyricsWindow : Window
         var coverFrame = new Border
         {
             Child = coverContent, Background = new SolidColorBrush(Color.FromRgb(40, 40, 40)),
-            CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 12, 0),
+            CornerRadius = new CornerRadius(5),
         };
         DockPanel.SetDock(coverFrame, Dock.Left);
         trackInfo.Children.Add(coverFrame);
         var trackText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        _artist.Margin = new Thickness(0, 3, 0, 0);
         trackText.Children.Add(_title);
         trackText.Children.Add(_artist);
         trackInfo.Children.Add(trackText);
@@ -244,10 +245,15 @@ internal sealed partial class ClassicLyricsWindow : Window
         UpdateShareButton();
         var settingsBtn = ChromeButton(ClassicTransportIcon.Settings, "设置", openSettings);
         _fullscreen = ChromeButton(ClassicTransportIcon.Fullscreen, "全屏 (F11)", ToggleFullscreen);
-        _fullscreen.Margin = new Thickness(5, 0, 2, 0);
+        var divider = new Border
+        {
+            Width = 1, Height = 17, Margin = new Thickness(4, 0, 4, 0),
+            Background = CreateOffsetAlphaBrush(56, 255, 255, 255),
+        };
         windowControls.Children.Add(_offsetBtn);
         windowControls.Children.Add(_translate);
         windowControls.Children.Add(_shareBtn);
+        windowControls.Children.Add(divider);
         windowControls.Children.Add(settingsBtn);
         windowControls.Children.Add(_fullscreen);
         Grid.SetColumn(windowControls, 2);
@@ -287,7 +293,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         _captionBar = BuildLiquidGlassCaptionCapsule(_captionButtonsPanel);
         Panel.SetZIndex(_captionBar, 20);
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Height = 40 };
         _shuffle = TransportButton(ClassicTransportIcon.Shuffle, "随机播放", _player.ToggleShuffleAsync, onRejected: () => ShowTransportFeedback("当前播放器未开放系统随机控制"));
         _previous = TransportButton(ClassicTransportIcon.Previous, "上一首", _player.SkipPreviousAsync);
         _play = TransportButton(ClassicTransportIcon.Play, "播放", _player.TogglePlayPauseAsync, round: true);
@@ -308,46 +314,50 @@ internal sealed partial class ClassicLyricsWindow : Window
                 Refresh();
         };
         _progress.SeekRequested += seconds => _ = SeekToSecondsAsync(seconds);
-        var timeline = new Grid { Margin = new Thickness(0, 4, 0, 0) };
-        timeline.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+        var timeline = new Grid { Margin = new Thickness(0, 3, 0, 0), Height = 22 };
+        timeline.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 33 });
         timeline.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        timeline.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+        timeline.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 33 });
         Grid.SetColumn(_progress, 1);
-        Grid.SetColumn(_remaining, 2);
+        Grid.SetColumn(_duration, 2);
         timeline.Children.Add(_elapsed);
-        timeline.Children.Add(_remaining);
+        timeline.Children.Add(_duration);
         timeline.Children.Add(_progress);
         transport.Children.Add(timeline);
 
         void LayoutFooter(double width)
         {
             var compact = width < 780;
-            var fullscreenBar = !compact && _isFullscreen;
-            var (footerPadding, footerMinHeight) = ResolveFooterMetrics(compact, fullscreenBar);
-            _footerBar.Padding = footerPadding;
+            _footerBar.Padding = compact ? new Thickness(12, 8, 12, 8) : new Thickness(16, 10, 16, 10);
+            _footerBar.MinHeight = compact ? 0 : 88;
             _captionBar.Margin = compact
                 ? new Thickness(0, 12, 12, 0)
-                : fullscreenBar
+                : _isFullscreen
                     ? new Thickness(0, 20, 26, 0)
                     : new Thickness(0, 16, 18, 0);
-            footer.Margin = new Thickness(0);
-            var coverSize = compact ? 44 : fullscreenBar ? 64 : 56;
+            var coverSize = compact ? 38 : 56;
             coverFrame.Width = coverSize;
             coverFrame.Height = coverSize;
-            coverContent.Clip = new RectangleGeometry(new Rect(0, 0, coverSize, coverSize), 4, 4);
+            coverFrame.Margin = new Thickness(0, 0, compact ? 9 : 13, 0);
+            coverContent.Clip = new RectangleGeometry(new Rect(0, 0, coverSize, coverSize), 5, 5);
+            _title.FontSize = compact ? 14 : 16;
+            _title.LineHeight = compact ? 17 : 20;
+            _artist.FontSize = compact ? 12 : 13;
+            _artist.LineHeight = compact ? 15 : 17;
+            divider.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            _offsetBtn.MinWidth = compact ? 32 : 36;
+            _translate.Width = _shareBtn.Width = settingsBtn.Width = _fullscreen.Width = _offsetBtn.MinWidth;
             var innerWidth = Math.Max(0, width - _footerBar.Padding.Left - _footerBar.Padding.Right);
             double rightColMin = 0;
             double transportWidth = 0;
             if (!compact)
             {
                 windowControls.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-                rightColMin = Math.Max(232, windowControls.DesiredSize.Width + windowControls.Margin.Left);
+                rightColMin = windowControls.DesiredSize.Width;
                 // 为左右两列保留等宽空间，让播放键始终对齐窗口中心。
-                var maxTransportWidth = Math.Max(280, innerWidth - 2 * rightColMin);
-                transportWidth = Math.Clamp(innerWidth * 0.44, 280, Math.Min(722, maxTransportWidth));
+                var maxTransportWidth = Math.Max(240, innerWidth - 2 * rightColMin);
+                transportWidth = Math.Clamp(innerWidth * 0.47, 240, Math.Min(722, maxTransportWidth));
             }
-            _footerBar.Height = double.NaN;
-            _footerBar.MinHeight = footerMinHeight;
             footer.RowDefinitions[0].Height = compact ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
             footer.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
             footer.ColumnDefinitions[1].Width = compact
@@ -372,6 +382,8 @@ internal sealed partial class ClassicLyricsWindow : Window
         };
         LayoutFooter(Width);
         _footerBar.SizeChanged += (_, e) => { if (e.WidthChanged) LayoutFooter(e.NewSize.Width); };
+        // 偏移数字排版完成后才能取得新的工具区宽度。
+        _offsetBtn.SizeChanged += (_, e) => { if (e.WidthChanged) _relayoutFooter(); };
 
         _scroll = new ScrollViewer
         {
@@ -700,12 +712,12 @@ internal sealed partial class ClassicLyricsWindow : Window
         };
     }
 
-    private static TextBlock TrackLabel(Brush color, double size, double lineHeight)
+    private static TextBlock TrackLabel(Brush color, FontWeight weight)
     {
         var label = new TextBlock
         {
-            Foreground = color, FontSize = size, FontWeight = FontWeights.Normal,
-            LineHeight = lineHeight, LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+            Foreground = color, FontWeight = weight,
+            LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
         };
         label.SetBinding(ToolTipProperty, new Binding(nameof(TextBlock.Text)) { Source = label });
@@ -716,7 +728,7 @@ internal sealed partial class ClassicLyricsWindow : Window
     {
         var label = new TextBlock
         {
-            Foreground = Muted, FontSize = 12, Text = "–:––", TextAlignment = alignment,
+            Foreground = Muted, FontSize = 12.5, Text = "–:––", TextAlignment = alignment,
             VerticalAlignment = VerticalAlignment.Center,
         };
         Typography.SetNumeralAlignment(label, FontNumeralAlignment.Tabular);
@@ -734,10 +746,10 @@ internal sealed partial class ClassicLyricsWindow : Window
         var button = new Button
         {
             Content = icon,
-            Width = round ? 36 : 34,
-            Height = 36,
-            Margin = new Thickness(3, 0, 3, 0),
-            Foreground = round ? Chrome : Muted,
+            Width = round ? 34 : 38,
+            Height = round ? 34 : 36,
+            Margin = round ? new Thickness(8, 0, 8, 0) : new Thickness(1, 0, 1, 0),
+            Foreground = round ? Brushes.Black : Muted,
             Background = round ? Brushes.White : Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
             ToolTip = label,
@@ -957,13 +969,11 @@ internal sealed partial class ClassicLyricsWindow : Window
             }
         }
 
+        _duration.Text = total is { } totalTime ? FormatTime(totalTime) : "–:––";
         if (!_progress.IsUserSeeking && _pendingSeekSeconds is null)
         {
             _progress.Value = liveSeconds;
             _elapsed.Text = position is { } elapsed ? FormatTime(elapsed) : "–:––";
-            _remaining.Text = total is { } remainingTotal && position is { } current
-                ? $"−{FormatTime(remainingTotal - current)}"
-                : "–:––";
         }
         else
         {
@@ -974,7 +984,6 @@ internal sealed partial class ClassicLyricsWindow : Window
                 _progress.Value = previewSeconds;
             var cur = TimeSpan.FromSeconds(previewSeconds);
             _elapsed.Text = FormatTime(cur);
-            _remaining.Text = total is { } remTotal ? $"−{FormatTime(remTotal - cur)}" : "–:––";
         }
 
         if (lyrics is null || (position is null && !_progress.IsUserSeeking && _pendingSeekSeconds is null)) return;
@@ -1894,10 +1903,10 @@ internal sealed partial class ClassicLyricsWindow : Window
     {
         _offsetClockPath = new System.Windows.Shapes.Path
         {
-            Width = 14,
-            Height = 14,
+            Width = 16,
+            Height = 16,
             Stretch = Stretch.None,
-            Data = Geometry.Parse("M 7,1.75 A 5.25,5.25 0 1 1 6.99,1.75 Z M 7,4.2 L 7,7.2 L 9.4,8.6"),
+            Data = Geometry.Parse("M 8,1.3 A 6.7,6.7 0 1 1 7.99,1.3 Z M 8,4.2 L 8,8 L 11,9.8"),
             Stroke = Muted,
             StrokeThickness = 1.45,
             StrokeStartLineCap = PenLineCap.Round,
@@ -1929,7 +1938,6 @@ internal sealed partial class ClassicLyricsWindow : Window
             MinWidth = 32,
             Height = 36,
             Padding = new Thickness(6, 0, 6, 0),
-            Margin = new Thickness(4, 0, 6, 0),
             Foreground = Muted,
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
@@ -2257,7 +2265,6 @@ internal sealed partial class ClassicLyricsWindow : Window
         _shownTrackKey = currentTrackKey;
 
         UpdateOffsetTriggerAppearance();
-        _relayoutFooter?.Invoke();
         if (_offsetPopup.IsOpen) UpdateOffsetPopupState(animate: false);
     }
 
@@ -2405,7 +2412,6 @@ internal sealed partial class ClassicLyricsWindow : Window
             Content = icon,
             Width = width,
             Height = height,
-            Margin = new Thickness(5, 0, 5, 0),
             Foreground = foreground ?? Muted,
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
@@ -2599,13 +2605,6 @@ internal sealed partial class ClassicLyricsWindow : Window
         geometry.Freeze();
         return geometry;
     }
-
-    internal static (Thickness Padding, double MinHeight) ResolveFooterMetrics(bool compact, bool fullscreenBar) =>
-        compact
-            ? (new Thickness(12, 14, 12, 14), 0)
-            : fullscreenBar
-                ? (new Thickness(26, 14, 26, 16), 108)
-                : (new Thickness(18, 12, 18, 12), 88);
 
     private void ToggleFullscreen() => SetFullscreen(!_isFullscreen);
 
