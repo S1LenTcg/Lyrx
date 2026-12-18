@@ -54,8 +54,12 @@ internal sealed partial class ClassicLyricsWindow : Window
     private readonly Border _panel;
     private readonly Border _footerBar;
     private readonly StackPanel _playbackLayer = new() { VerticalAlignment = VerticalAlignment.Bottom };
-    private readonly DispatcherTimer _hidePlayback = new() { Interval = TimeSpan.FromSeconds(2) };
-    private readonly DispatcherTimer _fullscreenIdle = new() { Interval = TimeSpan.FromSeconds(3) };
+    private readonly DispatcherTimer _hidePlayback = new();
+    private readonly DispatcherTimer _fullscreenIdle = new();
+    private readonly TranslateTransform _controlsSlide = new();
+    private static readonly DependencyProperty PlaybackRevealProperty = DependencyProperty.Register(
+        "PlaybackReveal", typeof(double), typeof(ClassicLyricsWindow),
+        new PropertyMetadata(1d, (owner, args) => ((ClassicLyricsWindow)owner).ApplyPlaybackReveal((double)args.NewValue)));
     private bool _idleInFullscreen;
     private bool _pointerInside;
     private LyricRow? _sweepRow;
@@ -163,6 +167,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         _coordinator = coordinator;
         _player = player;
         _settings = settings;
+        ConfigurePlaybackDelay();
         _onToggleTranslation = onToggleTranslation;
         ContextMenu = windowMenu;
         Title = "Lyrx";
@@ -544,6 +549,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             Background = _bottomFade.Background, IsHitTestVisible = false,
         };
         footerFade.SetBinding(HeightProperty, new Binding(nameof(Height)) { Source = _bottomFade });
+        footer.RenderTransform = _controlsSlide;
         _playbackLayer.Children.Add(footerFade);
         _playbackLayer.Children.Add(_footerBar);
         layout.Children.Add(_playbackLayer);
@@ -846,20 +852,40 @@ internal sealed partial class ClassicLyricsWindow : Window
         else if (!_hidePlayback.IsEnabled) _hidePlayback.Start();
     }
 
+    private void ConfigurePlaybackDelay()
+    {
+        _hidePlayback.Interval = _fullscreenIdle.Interval = TimeSpan.FromSeconds(_settings.PlaybackHideDelaySeconds);
+    }
+
+    private void ApplyPlaybackReveal(double progress)
+    {
+        // 黑底先出现、最后退去。按钮只在黑底上移动，避免和底部歌词叠字。
+        _playbackLayer.Opacity = Math.Min(1, progress / 0.72);
+        var controls = Math.Clamp((progress - 0.30) / 0.70, 0, 1);
+        _footerBar.Child.Opacity = controls * controls * (3 - 2 * controls);
+        _controlsSlide.Y = 10 * (1 - controls);
+    }
+
+    private static DoubleAnimationUsingKeyFrames PlaybackTransition(double from, double to)
+    {
+        var enter = to > from;
+        var duration = TimeSpan.FromMilliseconds((enter ? 300 : 360) * Math.Sqrt(Math.Abs(to - from)));
+        var curve = enter ? new KeySpline(0.20, 0.78, 0.24, 1) : new KeySpline(0.44, 0, 0.30, 1);
+        var animation = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+        animation.KeyFrames.Add(new LinearDoubleKeyFrame(from, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        animation.KeyFrames.Add(new SplineDoubleKeyFrame(to, KeyTime.FromTimeSpan(duration), curve));
+        return animation;
+    }
+
     private void ShowPlaybackBar(bool visible, bool animate = true)
     {
         if (animate && _playbackLayer.IsHitTestVisible == visible) return;
-        var from = _playbackLayer.Opacity;
+        var from = (double)GetValue(PlaybackRevealProperty);
+        var to = visible ? 1d : 0d;
         _playbackLayer.IsHitTestVisible = visible;
-        _playbackLayer.BeginAnimation(OpacityProperty, null);
-        _playbackLayer.Opacity = visible ? 1 : 0;
-        if (animate && SystemParameters.ClientAreaAnimation)
-            _playbackLayer.BeginAnimation(OpacityProperty, new DoubleAnimation(from, _playbackLayer.Opacity,
-                TimeSpan.FromMilliseconds(visible ? 140 : 190))
-            {
-                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.Stop,
-            });
+        SetValue(PlaybackRevealProperty, to);
+        BeginAnimation(PlaybackRevealProperty, animate && SystemParameters.ClientAreaAnimation && from != to
+            ? PlaybackTransition(from, to) : null);
     }
 
     private void OnPlayingChanged(bool playing) => Dispatcher.BeginInvoke(UpdateRefreshTimer);
@@ -1147,6 +1173,7 @@ internal sealed partial class ClassicLyricsWindow : Window
 
     public void ReloadLyricsDisplay()
     {
+        ConfigurePlaybackDelay();
         UpdatePlaybackBar();
         Topmost = _settings.ClassicTopmost;
         ApplyActivePalette();
@@ -1831,13 +1858,10 @@ internal sealed partial class ClassicLyricsWindow : Window
         brush.Color = background;
         var animatePalette = SystemParameters.ClientAreaAnimation && current != background;
         if (animatePalette)
-            brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(current, background, PaletteDuration)
-            {
-                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.Stop,
-            });
+            brush.BeginAnimation(SolidColorBrush.ColorProperty, PaletteFade(current, background));
         UpdateEdgeFades(current, background, animatePalette);
-        foreach (var (index, row) in _rows) SetRowVisual(row, index, animate: animatePalette && row.IsVisible);
+        foreach (var (index, row) in _rows)
+            SetRowVisual(row, index, animate: animatePalette && row.IsVisible, paletteChange: true);
         if (_isShareSelecting) UpdateShareSelectionChrome();
         if (_rows.Count == 0 && _lines.Children.Count > 0 && _lines.Children[0] is LyricRow emptyRow)
         {
@@ -1846,7 +1870,12 @@ internal sealed partial class ClassicLyricsWindow : Window
         }
     }
 
-    private static readonly TimeSpan PaletteDuration = TimeSpan.FromMilliseconds(420);
+    private static ColorAnimation PaletteFade(Color from, Color to) =>
+        new(from, to, TimeSpan.FromMilliseconds(600))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            FillBehavior = FillBehavior.Stop,
+        };
 
     private void UpdateEdgeFades(Color from, Color to, bool animate)
     {
@@ -1862,11 +1891,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         stop.Color = to;
         if (animate)
         {
-            stop.BeginAnimation(GradientStop.ColorProperty, new ColorAnimation(from, to, PaletteDuration)
-            {
-                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.Stop,
-            });
+            stop.BeginAnimation(GradientStop.ColorProperty, PaletteFade(from, to));
         }
     }
 
@@ -1880,7 +1905,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         return BlendColor(_background, _subdued, 0.66);
     }
 
-    private void SetRowVisual(LyricRow? row, int index, bool animate, bool isHovered = false)
+    private void SetRowVisual(LyricRow? row, int index, bool animate, bool isHovered = false, bool paletteChange = false)
     {
         if (row is null) return;
         if (_isShareSelecting)
@@ -1893,7 +1918,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         var isActive = index == _activeIndex;
         var isPast = index < _activeIndex;
         var color = isHovered ? Colors.White : RowColor(index);
-        row.UpdateVisualState(isActive, isPast, color, animate, isHovered);
+        row.UpdateVisualState(isActive, isPast, color, animate, isHovered, paletteChange);
         if (isActive && !isHovered)
             row.RefreshKaraokeColors(_subdued, Colors.White, _settings.CharacterKaraoke);
     }
@@ -3014,17 +3039,17 @@ internal sealed partial class ClassicLyricsWindow : Window
             ApplyVisualTargets(targetScale, targetOpacity, targetColor, animate);
         }
 
-        public void UpdateVisualState(bool isActive, bool isPast, Color targetColor, bool animate, bool isHovered = false)
+        public void UpdateVisualState(bool isActive, bool isPast, Color targetColor, bool animate, bool isHovered = false, bool paletteChange = false)
         {
             if (!isActive || isHovered)
                 ClearKaraokeProgress();
 
             const double targetScale = 1.0;
             const double targetOpacity = 1.0;
-            ApplyVisualTargets(targetScale, targetOpacity, targetColor, animate);
+            ApplyVisualTargets(targetScale, targetOpacity, targetColor, animate, paletteChange);
         }
 
-        private void ApplyVisualTargets(double targetScale, double targetOpacity, Color targetColor, bool animate)
+        private void ApplyVisualTargets(double targetScale, double targetOpacity, Color targetColor, bool animate, bool paletteChange = false)
         {
             if (animate && SystemParameters.ClientAreaAnimation)
             {
@@ -3052,7 +3077,7 @@ internal sealed partial class ClassicLyricsWindow : Window
                 {
                     ForegroundBrush.BeginAnimation(SolidColorBrush.ColorProperty, null);
                     ForegroundBrush.Color = targetColor;
-                    var colorAnim = new ColorAnimation(current, targetColor, VisualDuration)
+                    var colorAnim = paletteChange ? PaletteFade(current, targetColor) : new ColorAnimation(current, targetColor, VisualDuration)
                     {
                         EasingFunction = VisualEase,
                         FillBehavior = FillBehavior.Stop,

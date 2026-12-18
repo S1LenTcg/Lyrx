@@ -42,33 +42,69 @@ internal static class ClassicLyricsPalette
 
     public static (Color Background, Color Subdued) FromCover(BitmapSource? cover)
     {
-        var (darkVibrant, muted, vibrant, hasPixels) = AnalyzeCoverSwatches(cover);
-        if (!hasPixels)
-            return (Color.FromRgb(51, 51, 51), Color.FromRgb(179, 179, 179));
+        var fallback = (ThemePresets[0].Background, ThemePresets[0].Subdued);
+        var pixels = SamplePixels(cover);
+        if (pixels.Length == 0) return fallback;
 
-        if (darkVibrant is { } dark)
-            return ReadingPalette(dark.Hue, Math.Clamp(dark.Saturation * 0.85, 0.34, 0.74));
-        // On a dark canvas, a coherent soft tint reads closer to Encore than a muddy accent.
-        if (muted is { } soft)
-            return ReadingPalette(soft.Hue, Math.Clamp(soft.Saturation * 1.8, 0.10, 0.28));
-        if (vibrant is { } strong)
-            return ReadingPalette(strong.Hue, Math.Min(0.74, strong.Saturation * 1.15));
-        return (Color.FromRgb(51, 51, 51), Color.FromRgb(179, 179, 179));
+        // 相近色相跨明暗合并。每个像素在相邻两个色组间分摊，红色跨过 0° 时仍是同一组。
+        var groups = new (double Area, double R, double G, double B)[HueBuckets];
+        double visible = 0;
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            double alpha = pixels[i + 3] / 255d;
+            if (alpha == 0) continue;
+            visible += alpha;
+            var (hue, saturation, light) = ToHsl(pixels[i+2], pixels[i+1], pixels[i]);
+            var chroma = (1 - Math.Abs(2 * light - 1)) * saturation;
+            if (chroma < .045 || light is < .055 or > .94) continue;
+            var position = hue * HueBuckets / 360;
+            var left = (int)position;
+            for (int j = left; j <= left + 1; j++)
+            {
+                var weight = alpha * (1 - Math.Abs(position - j));
+                ref var group = ref groups[j % HueBuckets];
+                group.Area += weight;
+                group.R += weight * pixels[i+2];
+                group.G += weight * pixels[i+1];
+                group.B += weight * pixels[i];
+            }
+        }
+        if (visible == 0) return fallback;
+
+        Swatch? winner = null;
+        foreach (var g in groups)
+        {
+            var share = g.Area / visible;
+            if (share < .02) continue;
+            var (hue, saturation, light) = ToHsl((byte)Math.Round(g.R/g.Area),
+                (byte)Math.Round(g.G/g.Area), (byte)Math.Round(g.B/g.Area));
+            var chroma = (1 - Math.Abs(2 * light - 1)) * saturation;
+            // 大面积底色优先，给醒目的对比色留机会，降低边角小字、标识的影响。
+            var score = Math.Sqrt(share) * (.16 + .84 * Math.Pow(chroma, .72));
+            KeepBest(ref winner, hue, saturation, light, score);
+        }
+        if (winner is not { } color) return fallback;
+        var vividness = Math.Clamp(color.Saturation * 1.06 + .075, .17, .84);
+        var brightness = Math.Clamp(.019 + .134 * color.Lightness + .016 * color.Saturation, .035, .115);
+        return ReadingPalette(color.Hue, vividness, brightness);
     }
 
-    // 用相对亮度匹配不同色相，避免亮绿刺眼或深蓝接近黑色。
-    private static (Color Background, Color Subdued) ReadingPalette(double hue, double saturation)
+    // 保留封面明暗差异，同时让白色当前句和浅色待唱行均可读。
+    private static (Color Background, Color Subdued) ReadingPalette(double hue, double saturation, double brightness)
     {
         var low = 0d;
-        var high = 0.5;
+        var high = 0.75;
         for (int i = 0; i < 10; i++)
         {
             var mid = (low + high) / 2;
-            if (RelativeLuminance(FromHsl(hue, saturation, mid)) < 0.055) low = mid;
+            if (RelativeLuminance(FromHsl(hue, saturation, mid)) < brightness) low = mid;
             else high = mid;
         }
         var bg = FromHsl(hue, saturation, high);
-        return (bg, BlendColor(bg, Colors.White, 0.64));
+        var minText = (RelativeLuminance(bg) + .05) * 4.5 - .05;
+        var tint = .60;
+        while (tint < 1 && RelativeLuminance(BlendColor(bg, Colors.White, tint)) < minText) tint += .01;
+        return (bg, BlendColor(bg, Colors.White, tint));
     }
 
     /// <summary>
@@ -160,10 +196,10 @@ internal static class ClassicLyricsPalette
         return LiftToShareBrightness(FromHsl(hue, targetSat, targetLight), minLuminance: 0.065, maxLuminance: 0.175);
     }
 
-    private static (Swatch? DarkVibrant, Swatch? Muted, Swatch? Vibrant, bool HasPixels) AnalyzeCoverSwatches(BitmapSource? cover)
+    private static byte[] SamplePixels(BitmapSource? cover)
     {
         if (cover is null || cover.PixelWidth <= 0 || cover.PixelHeight <= 0)
-            return (null, null, null, false);
+            return [];
 
         var scale = Math.Min(1, 64d / Math.Max(cover.PixelWidth, cover.PixelHeight));
         var sample = new TransformedBitmap(cover, new ScaleTransform(
@@ -171,7 +207,12 @@ internal static class ClassicLyricsPalette
         var pixels = new byte[sample.PixelWidth * sample.PixelHeight * 4];
         new FormatConvertedBitmap(sample, PixelFormats.Bgra32, null, 0)
             .CopyPixels(pixels, sample.PixelWidth * 4, 0);
+        return pixels;
+    }
 
+    private static (Swatch? DarkVibrant, Swatch? Muted, Swatch? Vibrant, bool HasPixels) AnalyzeCoverSwatches(BitmapSource? cover)
+    {
+        var pixels = SamplePixels(cover);
         var buckets = new (double Area, double R, double G, double B)[HueBuckets, LightnessBuckets];
         double visibleArea = 0;
         for (var i = 0; i < pixels.Length; i += 4)

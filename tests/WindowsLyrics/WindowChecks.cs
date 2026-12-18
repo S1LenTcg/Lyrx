@@ -182,13 +182,31 @@ internal sealed partial class ClassicLyricsWindow
             png.Save(file);
         }
         double lastSize = 0;
+        static BitmapSource Swatches(params Color[] pixels)
+        {
+            var data = pixels.SelectMany(c => new byte[] { c.B, c.G, c.R, c.A }).ToArray();
+            return BitmapSource.Create(pixels.Length, 1, 96, 96, PixelFormats.Bgra32, null, data, data.Length);
+        }
+        var fallback = ClassicLyricsPalette.FromCover(null);
+        Require(ClassicLyricsPalette.FromCover(Swatches(Colors.White,Colors.Gray,Colors.Black)) == fallback,
+            "neutral cover gained a hue");
+        var blue = Color.FromRgb(78,154,222);
+        var mixedCover = Swatches(blue,blue,blue,blue,blue,blue,blue,blue,blue,Colors.DarkRed);
+        var selected = ClassicLyricsPalette.FromCover(mixedCover);
+        Require(selected.Background.B > selected.Background.R, "small dark detail overrode dominant blue");
+        Require(ClassicLyricsPalette.FromCover(Swatches(blue,Color.FromArgb(0,255,0,0))) == ClassicLyricsPalette.FromCover(Swatches(blue)),
+            "transparent artwork changed the palette");
+        var dark = ClassicLyricsPalette.FromCover(Swatches(Color.FromRgb(20,45,92))).Background;
+        var light = ClassicLyricsPalette.FromCover(Swatches(Color.FromRgb(139,173,240))).Background;
+        Require(ClassicLyricsPalette.RelativeLuminance(light) - ClassicLyricsPalette.RelativeLuminance(dark) > .035,
+            "light and dark covers lost tonal separation");
+        Require(ClassicLyricsPalette.Resolve("burgundy", selected).Background == Color.FromRgb(79,29,40), "fixed theme changed");
         foreach (var color in new[] { Colors.Blue, Colors.Red, Colors.Lime, Colors.Cyan, Colors.Gold })
         {
-            var pixel = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null,
-                new byte[] { color.B, color.G, color.R, 255 }, 4);
+            var pixel = Swatches(color);
             var (bg, text) = ClassicLyricsPalette.FromCover(pixel);
             var luminance = ClassicLyricsPalette.RelativeLuminance(bg);
-            Require(luminance is > .05 and < .06, "unstable cover brightness " + color);
+            Require(1.05/(luminance+.05) > 6, "low contrast on " + color);
             Require((ClassicLyricsPalette.RelativeLuminance(text)+.05)/(luminance+.05)>4.5, "dim future lyrics");
         }
         var mixed = "光 e\u0301 🎵 Go";
@@ -264,11 +282,11 @@ internal sealed partial class ClassicLyricsWindow
                 root.UpdateLayout();
                 row = _rows[5];
                 row.UpdateKaraokeProgress(1.75,_subdued,Colors.White,true);
-                Pump(490);
+                Pump(690);
                 Render("karaoke",width,height);
                 _settings.ClassicBackgroundMode = "burgundy";
                 ApplyActivePalette();
-                Pump(490);
+                Pump(690);
                 y = row.TranslatePoint(new Point(),root).Y;
                 for (int j = 0; j < 20; j++)
                 {
@@ -308,21 +326,34 @@ internal sealed partial class ClassicLyricsWindow
             System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = routedEvent });
         MouseEvent(MouseEnterEvent);
         MouseEvent(MouseLeaveEvent);
-        Require(_hidePlayback.Interval == TimeSpan.FromSeconds(2), "unexpected pointer leave delay");
-        Pump(800);
+        Require(_hidePlayback.Interval == TimeSpan.FromSeconds(5) && _fullscreenIdle.Interval == _hidePlayback.Interval,
+            "unexpected default playback delay");
+        Pump(3200);
         Require(_playbackLayer.Opacity == 1 && _playbackLayer.IsHitTestVisible, "brief leave hid the toolbar");
-        MouseEvent(MouseEnterEvent); Pump(1550);
+        MouseEvent(MouseEnterEvent); Pump(2350);
         Require(_playbackLayer.Opacity == 1 && !_hidePlayback.IsEnabled, "return failed to cancel pending hide");
-        MouseEvent(MouseLeaveEvent); Pump(2350);
-        Require(_playbackLayer.Opacity == 0, "leave timer failed");
-        Require(_fullscreenIdle.Interval == TimeSpan.FromSeconds(3), "unexpected fullscreen delay");
+        MouseEvent(MouseLeaveEvent); Pump(5550);
+        Require(_playbackLayer.Opacity == 0 && _controlsSlide.Y == 10,
+            $"leave timer failed: opacity={_playbackLayer.Opacity} slide={_controlsSlide.Y} reveal={GetValue(PlaybackRevealProperty)} base={GetAnimationBaseValue(PlaybackRevealProperty)}");
+        _settings.PlaybackHideDelaySeconds = 2;
+        ConfigurePlaybackDelay();
+        Require(_fullscreenIdle.Interval == TimeSpan.FromSeconds(2) && _hidePlayback.Interval == _fullscreenIdle.Interval,
+            "custom delay did not apply");
         _isFullscreen = true;
         MouseEvent(MouseEnterEvent);
-        Pump(3350);
+        Pump(2550);
         Require(_playbackLayer.Opacity == 0 && !_playbackLayer.IsHitTestVisible, "fullscreen did not hide");
         SetPointerInside(true);
-        Pump(250);
-        Require(_playbackLayer.Opacity == 1, "fullscreen did not wake");
+        Pump(430);
+        Require(_playbackLayer.Opacity == 1 && _controlsSlide.Y == 0, "fullscreen did not wake");
+        ShowPlaybackBar(false);
+        Pump(165);
+        var partialReveal = (double)GetValue(PlaybackRevealProperty);
+        if (SystemParameters.ClientAreaAnimation)
+            Require(partialReveal is > 0 and < 1 && _controlsSlide.Y > 0, "missing control exit motion");
+        ShowPlaybackBar(true);
+        Pump(450);
+        Require(_playbackLayer.Opacity == 1 && _footerBar.Child.Opacity == 1 && _controlsSlide.Y == 0, "interrupted exit stuck");
         _keyboardPlayback = true;
         UpdatePlaybackBar();
         Require(!_fullscreenIdle.IsEnabled && KeepPlaybackBarVisible, "keyboard navigation could time out");

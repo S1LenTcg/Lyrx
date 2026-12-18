@@ -24,6 +24,13 @@ public sealed class AppSettings
     public bool ClassicShowTranslation { get; set; }
     public bool ClassicTopmost { get; set; }
     public bool AutoHidePlaybackBar { get; set; } = true;
+    internal static readonly int[] PlaybackHideDelays = [2, 3, 5, 8, 12];
+    private int _playbackHideDelaySeconds = 5;
+    public int PlaybackHideDelaySeconds
+    {
+        get => _playbackHideDelaySeconds;
+        set => _playbackHideDelaySeconds = PlaybackHideDelays.Contains(value) ? value : 5;
+    }
     public string ClassicBackgroundMode { get; set; } = "dynamic";
     public string? ClassicLyricsFont { get; set; }
     public string LyricShareStyle { get; set; } = "spotify";

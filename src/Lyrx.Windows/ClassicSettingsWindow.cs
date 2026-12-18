@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -374,7 +375,17 @@ internal sealed class ClassicSettingsWindow : Window
             SaveAndNotify();
         });
         windowCard.Children.Add(CreateSettingRow("自动隐藏播放栏",
-            "鼠标移出 2 秒后淡出，全屏静止 3 秒后淡出。移回或按 Tab 显示", autoHideToggle));
+            "鼠标移出窗口或全屏静止后自动收起，移回或按 Tab 显示", autoHideToggle));
+        var delays = AppSettings.PlaybackHideDelays;
+        int DelayIndex() => Array.IndexOf(delays, settings.PlaybackHideDelaySeconds);
+        var (delayDropdown, setDelayIndex) = CreateDarkDropdown(
+            delays.Select(seconds => $"{seconds} 秒").ToArray(), DelayIndex(), idx =>
+            {
+                settings.PlaybackHideDelaySeconds = delays[idx];
+                SaveAndNotify();
+            }, compact: true);
+        delayDropdown.SetBinding(IsEnabledProperty, new Binding(nameof(autoHideToggle.IsChecked)) { Source = autoHideToggle });
+        windowCard.Children.Add(CreateSettingRow("播放栏停留时间", "普通窗口与全屏共用", delayDropdown));
 
         var karaokeToggle = CreateToggleSwitch(settings.CharacterKaraoke, val =>
         {
@@ -790,6 +801,7 @@ internal sealed class ClassicSettingsWindow : Window
             showTransToggle.IsChecked = settings.ClassicShowTranslation;
             topmostToggle.IsChecked = settings.ClassicTopmost;
             autoHideToggle.IsChecked = settings.AutoHidePlaybackBar;
+            setDelayIndex(DelayIndex());
             karaokeToggle.IsChecked = settings.CharacterKaraoke;
             SelectThemeByIndex(FindThemeIndex(settings.ClassicBackgroundMode), notify: false);
             trackStatusText.Text = getTrackSummary();
