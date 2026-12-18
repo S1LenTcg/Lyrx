@@ -148,6 +148,7 @@ internal sealed partial class ClassicLyricsWindow : Window
     private int? _hoveredShareLineIndex;
 
     public event Action? ViewStateChanged;
+    internal event Action? SearchRequested;
 
     public ClassicLyricsWindow(
         LyricsCoordinator coordinator,
@@ -1964,7 +1965,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         return ease;
     }
 
-    private static string? TrackOffsetKey(TrackInfo? track) =>
+    internal static string? TrackOffsetKey(TrackInfo? track) =>
         track is null ? null : Musebase.Core.Search.LyricsCacheStore.MakeKey(track.Title, track.Artist);
 
     private Button CreateOffsetTriggerButton()

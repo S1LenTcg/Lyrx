@@ -174,7 +174,17 @@ internal static class Program
                 }
             }
 
-            void OpenSearch() => new SearchWindow(coordinator).Show();
+            void OpenSearch()
+            {
+                new SearchWindow(coordinator, nowPlaying.GetEstimatedPosition, ExportLrc, (track, seconds) =>
+                {
+                    if (!track.SameVersion(coordinator.CurrentTrack)) return;
+                    coordinator.TrackOffsetSeconds = seconds;
+                    settings.SetTrackOffset(ClassicLyricsWindow.TrackOffsetKey(track), seconds);
+                    settings.Save();
+                    coordinator.RefreshCurrentLine();
+                }).Show();
+            }
             void OpenLyricsEditor()
             {
                 if (coordinator.CurrentTrack is not { } track || coordinator.LyricsFor(track) is not { } lyrics) return;
@@ -364,6 +374,7 @@ internal static class Program
             };
 
             lyricsWindow = new ClassicLyricsWindow(coordinator, nowPlaying, settings, AdjustOffset, OpenSettings, SyncTranslationEngine, menu);
+            lyricsWindow.SearchRequested += OpenSearch;
             lyricsWindow.ViewStateChanged += () => settingsWindow?.RefreshExternalState();
             app.MainWindow = lyricsWindow;
             lyricsWindow.Show();

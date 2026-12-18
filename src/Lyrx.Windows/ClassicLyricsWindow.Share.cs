@@ -153,6 +153,14 @@ internal sealed partial class ClassicLyricsWindow
                 };
                 shareItem.Click += (_, _) => EnterShareSelectionMode(lineIndex);
                 menu.Items.Add(shareItem);
+                var searchItem = new MenuItem
+                {
+                    Header = "搜索与校准歌词…",
+                    Foreground = Brushes.White,
+                    Template = itemTemplate,
+                };
+                searchItem.Click += (_, _) => SearchRequested?.Invoke();
+                menu.Items.Add(searchItem);
                 return;
             }
 

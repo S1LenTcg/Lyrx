@@ -22,6 +22,97 @@ internal static class WindowChecks
         using var engine = new LyricsCoordinator(player, new WpfEngineDispatcher(app.Dispatcher)) { TargetLanguage = "zh" };
         var window = new ClassicLyricsWindow(engine, player, settings, _ => {}, () => {}, () => {});
         window.CheckDesktopLayout();
+        SearchWindow.CheckCorrection(app.Dispatcher);
+    }
+}
+
+public sealed partial class SearchWindow
+{
+    private sealed class SampleSource : INowPlayingSource
+    {
+        public TrackInfo? CurrentTrack { get; set; } = new("Last Light", "Lyrx Studio", "Home", TimeSpan.FromSeconds(214), "Test");
+        public bool IsPlaying => false;
+        public event Action<TrackInfo?>? TrackChanged;
+        public void ChangeTrack(TrackInfo track)
+        {
+            CurrentTrack = track;
+            TrackChanged?.Invoke(track);
+        }
+        public event Action<bool>? IsPlayingChanged { add { } remove { } }
+        public TimeSpan? GetEstimatedPosition() => TimeSpan.FromSeconds(19.95);
+        public PlaybackControls GetControls() => PlaybackControls.None;
+        public Task<bool> TogglePlayPauseAsync() => Task.FromResult(false);
+        public Task<bool> SkipNextAsync() => Task.FromResult(false);
+        public Task<bool> SkipPreviousAsync() => Task.FromResult(false);
+        public Task<bool> SeekAsync(TimeSpan position) => Task.FromResult(false);
+    }
+
+    internal static void CheckCorrection(Dispatcher dispatcher)
+    {
+        var player = new SampleSource();
+        using var engine = new LyricsCoordinator(player, new WpfEngineDispatcher(dispatcher));
+        var saved = false;
+        var view = new SearchWindow(engine,player.GetEstimatedPosition, () => { }, (_,_) => saved = true);
+        Lyrics Candidate(string album, string? length, string source)
+        {
+            string[] text = ["A little light", "Along the river", "One more mile", "The last train slips out of sight",
+                "And all the streetlights flicker on", "We follow the last light home", "The city hums beneath our feet",
+                "There’s still a little summer left", "In every corner of this street", "A quiet song, a long way home"];
+            string[] tr = ["一束微光", "沿着河岸", "再走一英里", "末班车消失在视线尽头", "街灯一盏一盏亮起",
+                "我们循着最后一缕光回家", "城市在脚下轻轻喧唱", "夏天还剩下那么一点", "在这条街的每个转角", "一首轻轻的歌，一条长长的归途"];
+            var lyrics = new Lyrics(text.Select((t,i) => new LyricsLine(t,i*4)));
+            lyrics.IdTags[Lyrics.TagAlbum] = album;
+            if (length != null) lyrics.IdTags[Lyrics.TagLength] = length;
+            lyrics.Metadata.ServiceName = source;
+            for (var i = 0; i < tr.Length; i++) lyrics.Lines[i].Attachments["tr"] = tr[i];
+            lyrics.Lines[0].Attachments[LineAttachments.TagTimeTag] = new InlineTimeTags([new(2,.5)],2).ToString();
+            return lyrics;
+        }
+        var studio = Candidate("Home","214.2","本地示例");
+        var live = Candidate("Live","247","现场示例");
+        var other = Candidate("Acoustic",null,"不插电示例");
+        var root = (FrameworkElement)view.Content;
+        void Layout()
+        {
+            root.Measure(new Size(960,620));
+            root.Arrange(new Rect(0,0,960,620));
+            root.UpdateLayout();
+        }
+        Layout();
+        view.ShowResults([live,other,studio]);
+        Layout();
+        if (view.Selected != studio || view._active != 4 || DurationDelta(other,player.CurrentTrack) != null)
+            throw new InvalidOperationException("version rank or preview position failed");
+        view.Adjust(.1);
+        Layout();
+        if (view._active != 5 || engine.TrackOffsetSeconds != 0 || saved || engine.CurrentLyrics != null)
+            throw new InvalidOperationException("correction preview changed stored state");
+        var pixels = new RenderTargetBitmap(960,620,96,96,PixelFormats.Pbgra32);
+        pixels.Render(root);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(pixels));
+        using var file = File.Create(Path.Combine(AppContext.BaseDirectory, "correction.png"));
+        png.Save(file);
+        var old = player.CurrentTrack!;
+        // 使用抑制列表跳过联网，再以本地候选测试真实的引擎切歌和确认路径。
+        engine.TargetLanguage = "zh";
+        for (int i = 1; i <= 20; i++)
+        {
+            var next = old with { Title = "Test " + i };
+            engine.SuppressedTrackKeys.Add(ClassicLyricsWindow.TrackOffsetKey(next)!);
+            player.ChangeTrack(next);
+            dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            if (view.CheckTarget() || view._applyButton.IsEnabled || view.Selected != null || saved)
+                throw new InvalidOperationException("stale candidate remained selectable");
+            if (engine.LyricsFor(next) != null || engine.UseLyricsAsync(old,studio).GetAwaiter().GetResult())
+                throw new InvalidOperationException("stale selection accepted");
+            var candidate = Candidate("Home","214.2","本地示例");
+            if (!engine.UseLyricsAsync(next,candidate).GetAwaiter().GetResult() || engine.LyricsFor(next) != candidate)
+                throw new InvalidOperationException("current selection rejected");
+            old = next;
+        }
+        view.Close();
+        Console.WriteLine("PASS: ranking, cue, draft isolation, 20 simulated track changes and stale selection checks");
     }
 }
 
@@ -158,6 +249,24 @@ internal sealed partial class ClassicLyricsWindow
             }
             if (width == 1060)
             {
+                var timed = _lyrics.Lines[5];
+                timed.Attachments[LineAttachments.TagTimeTag] = new InlineTimeTags([new(10,1),new(19,2)],3).ToString();
+                RenderLyrics();
+                _activeIndex = 5;
+                _settings.ClassicBackgroundMode = "dynamic";
+                (_coverBackground,_coverSubdued) = ClassicLyricsPalette.FromCover(bitmap);
+                ApplyActivePalette();
+                root.UpdateLayout();
+                FollowActiveLine(false);
+                root.UpdateLayout();
+                row = _rows[5];
+                row.UpdateKaraokeProgress(1.75,_subdued,Colors.White,true);
+                Pump(490);
+                Render("karaoke",width,height);
+                _settings.ClassicBackgroundMode = "burgundy";
+                ApplyActivePalette();
+                Pump(490);
+                y = row.TranslatePoint(new Point(),root).Y;
                 for (int j = 0; j < 20; j++)
                 {
                     _activeIndex = j % 2 == 0 ? pairs.Length - 1 : 5;
