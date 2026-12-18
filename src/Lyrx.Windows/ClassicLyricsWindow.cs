@@ -42,7 +42,8 @@ internal sealed partial class ClassicLyricsWindow : Window
     private const int WmExitSizeMove = 0x0232;
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpDoNotRound = 1;
-    private const int DwmwcpRound = 2;
+    private static readonly CornerRadius WindowedCorners = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
+        ? new CornerRadius(8, 8, 0, 0) : new CornerRadius(0);
 
     private readonly LyricsCoordinator _coordinator;
     private readonly NowPlayingService _player;
@@ -53,7 +54,7 @@ internal sealed partial class ClassicLyricsWindow : Window
     private readonly Border _panel;
     private readonly Border _footerBar;
     private readonly StackPanel _playbackLayer = new() { VerticalAlignment = VerticalAlignment.Bottom };
-    private readonly DispatcherTimer _hidePlayback = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private readonly DispatcherTimer _hidePlayback = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _fullscreenIdle = new() { Interval = TimeSpan.FromSeconds(3) };
     private bool _idleInFullscreen;
     private bool _pointerInside;
@@ -178,7 +179,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             CaptionHeight = 0,
             GlassFrameThickness = new Thickness(0),
             ResizeBorderThickness = new Thickness(5, 4, 5, 5),
-            CornerRadius = new CornerRadius(0),
+            CornerRadius = WindowedCorners,
             UseAeroCaptionButtons = false,
         };
         WindowChrome.SetWindowChrome(this, _chrome);
@@ -534,8 +535,6 @@ internal sealed partial class ClassicLyricsWindow : Window
         {
             Child = lyricsView,
             Background = new SolidColorBrush(DefaultBackground),
-            Margin = new Thickness(0),
-            CornerRadius = new CornerRadius(0, 0, PanelBottomCornerRadius, PanelBottomCornerRadius),
             ClipToBounds = true,
         };
         layout.Children.Add(_panel);
@@ -556,8 +555,6 @@ internal sealed partial class ClassicLyricsWindow : Window
         Panel.SetZIndex(_resume, 10);
         Content = layout;
 
-        lyricsView.SizeChanged += (_, _) => UpdatePanelClip();
-        SizeChanged += (_, e) => { if (e.WidthChanged) UpdatePanelFrame(); };
         _scroll.SizeChanged += (_, _) => ResizeLyrics();
         _scroll.PreviewMouseWheel += (_, _) => PauseAutoScroll();
         _scroll.ManipulationStarting += (_, _) => PauseAutoScroll();
@@ -577,7 +574,6 @@ internal sealed partial class ClassicLyricsWindow : Window
         };
         Loaded += (_, _) =>
         {
-            UpdatePanelFrame();
             ApplyActivePalette();
             UpdateRefreshTimer();
             _pointerInside = IsMouseOver;
@@ -2611,70 +2607,6 @@ internal sealed partial class ClassicLyricsWindow : Window
         _transportToast.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>歌词面板上、左、右三条边缘留白宽度（0 表示完全贴边占满）。</summary>
-    private const double PanelChromeGap = 0;
-
-    /// <summary>窗口底部两角的圆角半径。</summary>
-    private const double PanelBottomCornerRadius = 12;
-
-    /// <summary>
-    /// 歌词面板始终铺满窗口，不为播放栏预留空白。
-    /// </summary>
-    private void UpdatePanelFrame()
-    {
-        _panel.Margin = new Thickness(PanelChromeGap, PanelChromeGap, PanelChromeGap, 0);
-        _panel.CornerRadius = new CornerRadius(0, 0, PanelBottomCornerRadius, PanelBottomCornerRadius);
-        UpdatePanelClip();
-    }
-
-    private void UpdatePanelClip()
-    {
-        if (_panel.Child is not FrameworkElement content) return;
-        var width = content.ActualWidth;
-        var height = content.ActualHeight;
-        if (width <= 0 || height <= 0)
-        {
-            content.Clip = null;
-            return;
-        }
-        var corner = _panel.CornerRadius;
-        if (corner.TopLeft <= 0 && corner.TopRight <= 0 && corner.BottomRight <= 0 && corner.BottomLeft <= 0)
-        {
-            content.Clip = null;
-            return;
-        }
-        content.Clip = BuildRoundedRectGeometry(width, height, corner);
-    }
-
-    private static Geometry BuildRoundedRectGeometry(double width, double height, CornerRadius radius)
-    {
-        var maxR = Math.Min(width, height) / 2.0;
-        var tl = Math.Clamp(radius.TopLeft, 0, maxR);
-        var tr = Math.Clamp(radius.TopRight, 0, maxR);
-        var br = Math.Clamp(radius.BottomRight, 0, maxR);
-        var bl = Math.Clamp(radius.BottomLeft, 0, maxR);
-
-        var geometry = new StreamGeometry();
-        using (var ctx = geometry.Open())
-        {
-            ctx.BeginFigure(new Point(tl, 0), isFilled: true, isClosed: true);
-            ctx.LineTo(new Point(width - tr, 0), isStroked: false, isSmoothJoin: false);
-            if (tr > 0)
-                ctx.ArcTo(new Point(width, tr), new Size(tr, tr), 0, false, SweepDirection.Clockwise, false, false);
-            ctx.LineTo(new Point(width, height - br), false, false);
-            if (br > 0)
-                ctx.ArcTo(new Point(width - br, height), new Size(br, br), 0, false, SweepDirection.Clockwise, false, false);
-            ctx.LineTo(new Point(bl, height), false, false);
-            if (bl > 0)
-                ctx.ArcTo(new Point(0, height - bl), new Size(bl, bl), 0, false, SweepDirection.Clockwise, false, false);
-            ctx.LineTo(new Point(0, tl), false, false);
-            if (tl > 0)
-                ctx.ArcTo(new Point(tl, 0), new Size(tl, tl), 0, false, SweepDirection.Clockwise, false, false);
-        }
-        geometry.Freeze();
-        return geometry;
-    }
-
     private void ToggleFullscreen() => SetFullscreen(!_isFullscreen);
 
     private void SetFullscreen(bool fullscreen)
@@ -2690,7 +2622,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             if (_wasMaximized) WindowState = WindowState.Normal;
             var monitor = MonitorWorkArea.MonitorFor(this);
             _chrome.ResizeBorderThickness = new Thickness(0);
-            UpdatePanelFrame();
+            _chrome.CornerRadius = new CornerRadius(0);
             Left = monitor.Left;
             Top = monitor.Top;
             Width = monitor.Width;
@@ -2704,7 +2636,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             Width = _restoreBounds.Width;
             Height = _restoreBounds.Height;
             if (_wasMaximized) WindowState = WindowState.Maximized;
-            UpdatePanelFrame();
+            _chrome.CornerRadius = WindowedCorners;
         }
         UpdateWindowCornerPreference();
         _relayoutFooter?.Invoke();
@@ -2725,7 +2657,8 @@ internal sealed partial class ClassicLyricsWindow : Window
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero) return;
-            var preference = _isFullscreen ? DwmwcpDoNotRound : DwmwcpRound;
+            // 由 WindowChrome 仅裁剪上角，避免系统对底部重复加圆角。
+            var preference = DwmwcpDoNotRound;
             _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref preference, sizeof(int));
         }
         catch (Exception)

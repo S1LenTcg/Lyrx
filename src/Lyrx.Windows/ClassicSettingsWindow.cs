@@ -374,7 +374,7 @@ internal sealed class ClassicSettingsWindow : Window
             SaveAndNotify();
         });
         windowCard.Children.Add(CreateSettingRow("自动隐藏播放栏",
-            "鼠标移出窗口时淡出，移回或用键盘操作时显示", autoHideToggle));
+            "鼠标移出 2 秒后淡出，全屏静止 3 秒后淡出。移回或按 Tab 显示", autoHideToggle));
 
         var karaokeToggle = CreateToggleSwitch(settings.CharacterKaraoke, val =>
         {
@@ -448,6 +448,7 @@ internal sealed class ClassicSettingsWindow : Window
         setThemeDropdownIndex = updateThemeDropdown;
         themeDropdown.Margin = new Thickness(0, 4, 0, 8);
         windowCard.Children.Add(themeDropdown);
+        windowCard.Children.Add(HintLabel("动态取色会随专辑封面改变歌词背景，播放栏保持黑色。缺少封面或没有明显主色时使用深灰色。"));
 
         var swatchWrap = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
         for (var i = 0; i < presets.Count; i++)

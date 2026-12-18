@@ -224,6 +224,9 @@ internal sealed partial class ClassicLyricsWindow
             Require(y > 0 && y + row.TextHeight <= height - _footerBar.ActualHeight, "current line behind toolbar");
             Require(Math.Abs(center-width/2.0)<2,"transport off center");
             Require(_footerBar.Background == Brushes.Black && _title.FontWeight == FontWeights.Bold, "classic bar styling changed");
+            Require(_panel.CornerRadius == new CornerRadius(0) && _panel.Child.Clip == null
+                && _chrome.CornerRadius.BottomLeft == 0 && _chrome.CornerRadius.BottomRight == 0,
+                "rounded lower corners");
             if (width >= 780) Require(Math.Abs(_footerBar.ActualHeight - 88) < 1, "unexpected playback bar height");
             if (width == 801) Require(Math.Abs(size-lastSize) <= .5, "font jump");
             lastSize = size;
@@ -305,9 +308,12 @@ internal sealed partial class ClassicLyricsWindow
             System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = routedEvent });
         MouseEvent(MouseEnterEvent);
         MouseEvent(MouseLeaveEvent);
-        Pump(100); MouseEvent(MouseEnterEvent); Pump(500);
-        Require(_playbackLayer.Opacity == 1, "rapid return lost the toolbar");
-        MouseEvent(MouseLeaveEvent); Pump(550);
+        Require(_hidePlayback.Interval == TimeSpan.FromSeconds(2), "unexpected pointer leave delay");
+        Pump(800);
+        Require(_playbackLayer.Opacity == 1 && _playbackLayer.IsHitTestVisible, "brief leave hid the toolbar");
+        MouseEvent(MouseEnterEvent); Pump(1550);
+        Require(_playbackLayer.Opacity == 1 && !_hidePlayback.IsEnabled, "return failed to cancel pending hide");
+        MouseEvent(MouseLeaveEvent); Pump(2350);
         Require(_playbackLayer.Opacity == 0, "leave timer failed");
         Require(_fullscreenIdle.Interval == TimeSpan.FromSeconds(3), "unexpected fullscreen delay");
         _isFullscreen = true;
