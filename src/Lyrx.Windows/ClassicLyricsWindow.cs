@@ -51,6 +51,10 @@ internal sealed partial class ClassicLyricsWindow : Window
     private readonly ScrollViewer _scroll;
     private readonly Border _panel;
     private readonly Border _footerBar;
+    private readonly StackPanel _playbackLayer = new() { VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly DispatcherTimer _hidePlayback = new() { Interval = TimeSpan.FromMilliseconds(220) };
+    private bool _pointerInside;
+    private bool _keyboardPlayback;
     private readonly Border _topFade;
     private readonly Border _bottomFade;
     private readonly GradientStop _topFadeOpaqueStop = new(Color.FromArgb(240, DefaultBackground.R, DefaultBackground.G, DefaultBackground.B), 0);
@@ -178,7 +182,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             : null;
         TextElement.SetFontFamily(_lines, lyricsFont ?? ClassicLyricsFonts.Family);
 
-        var layout = new DockPanel { Background = Chrome };
+        var layout = new Grid { Background = Chrome };
         var lyricsView = new Grid();
         var footer = new Grid { Margin = new Thickness(0), UseLayoutRounding = true };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -193,8 +197,6 @@ internal sealed partial class ClassicLyricsWindow : Window
             BorderThickness = new Thickness(0),
             UseLayoutRounding = true,
         };
-        DockPanel.SetDock(_footerBar, Dock.Bottom);
-        layout.Children.Add(_footerBar);
 
         var trackInfo = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), ClipToBounds = true };
         var coverContent = new Grid();
@@ -319,7 +321,7 @@ internal sealed partial class ClassicLyricsWindow : Window
 
         void LayoutFooter(double width)
         {
-            var compact = width < 720;
+            var compact = width < 780;
             var fullscreenBar = !compact && _isFullscreen;
             var (footerPadding, footerMinHeight) = ResolveFooterMetrics(compact, fullscreenBar);
             _footerBar.Padding = footerPadding;
@@ -340,8 +342,8 @@ internal sealed partial class ClassicLyricsWindow : Window
             {
                 windowControls.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                 rightColMin = Math.Max(232, windowControls.DesiredSize.Width + windowControls.Margin.Left);
-                const double minTrackCol = 152;
-                var maxTransportWidth = Math.Max(280, innerWidth - rightColMin - minTrackCol);
+                // 为左右两列保留等宽空间，让播放键始终对齐窗口中心。
+                var maxTransportWidth = Math.Max(280, innerWidth - 2 * rightColMin);
                 transportWidth = Math.Clamp(innerWidth * 0.44, 280, Math.Min(722, maxTransportWidth));
             }
             _footerBar.Height = double.NaN;
@@ -518,6 +520,21 @@ internal sealed partial class ClassicLyricsWindow : Window
             ClipToBounds = true,
         };
         layout.Children.Add(_panel);
+        // 歌词使用完整视口。淡入淡出只改变覆盖层，滚动位置和换行不受影响。
+        var footerFade = new Border
+        {
+            Background = _bottomFade.Background, IsHitTestVisible = false,
+        };
+        footerFade.SetBinding(HeightProperty, new Binding(nameof(Height)) { Source = _bottomFade });
+        _playbackLayer.Children.Add(footerFade);
+        _playbackLayer.Children.Add(_footerBar);
+        layout.Children.Add(_playbackLayer);
+        _footerBar.SizeChanged += (_, e) =>
+        {
+            _resume.Margin = new Thickness(0, 0, 0, e.NewSize.Height + 24);
+            _transportToast.Margin = new Thickness(0, 0, 0, e.NewSize.Height + 16);
+        };
+        Panel.SetZIndex(_resume, 10);
         Content = layout;
 
         lyricsView.SizeChanged += (_, _) => UpdatePanelClip();
@@ -539,7 +556,35 @@ internal sealed partial class ClassicLyricsWindow : Window
             if (PresentationSource.FromVisual(this) is HwndSource source)
                 source.AddHook(WndProc);
         };
-        Loaded += (_, _) => { UpdatePanelFrame(); ApplyActivePalette(); UpdateRefreshTimer(); };
+        Loaded += (_, _) =>
+        {
+            UpdatePanelFrame();
+            ApplyActivePalette();
+            UpdateRefreshTimer();
+            _pointerInside = IsMouseOver;
+            UpdatePlaybackBar(immediate: true);
+        };
+        _hidePlayback.Tick += (_, _) =>
+        {
+            _hidePlayback.Stop();
+            if (!KeepPlaybackBarVisible) ShowPlaybackBar(false);
+        };
+        MouseEnter += (_, _) => SetPointerInside(true);
+        Deactivated += (_, _) => SetPointerInside(false);
+        Activated += (_, _) => SetPointerInside(IsMouseOver);
+        _footerBar.IsMouseCaptureWithinChanged += (_, e) =>
+        {
+            // 拖出窗口后松开时，捕获期间的 IsMouseOver 可能仍是 true。
+            if (!(bool)e.NewValue) SetPointerInside(IsMouseOver && ContainsPointer(Mouse.GetPosition(this)));
+            else UpdatePlaybackBar();
+        };
+        _footerBar.IsKeyboardFocusWithinChanged += (_, _) =>
+        {
+            _keyboardPlayback = _footerBar.IsKeyboardFocusWithin && InputManager.Current.MostRecentInputDevice is KeyboardDevice;
+            UpdatePlaybackBar();
+        };
+        _offsetPopup.Opened += (_, _) => UpdatePlaybackBar();
+        _offsetPopup.Closed += (_, _) => UpdatePlaybackBar();
         StateChanged += (_, _) => UpdateRefreshTimer();
         IsVisibleChanged += (_, _) => UpdateRefreshTimer();
         _player.IsPlayingChanged += OnPlayingChanged;
@@ -547,6 +592,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         {
             _player.IsPlayingChanged -= OnPlayingChanged;
             _timer.Stop();
+            _hidePlayback.Stop();
             _shareLimitHintTimer?.Stop();
             _transportToastTimer?.Stop();
             _captionHideTimer?.Stop();
@@ -560,6 +606,12 @@ internal sealed partial class ClassicLyricsWindow : Window
         };
         PreviewKeyDown += (_, e) =>
         {
+            if (e.Key == Key.Tab || _footerBar.IsKeyboardFocusWithin)
+            {
+                _keyboardPlayback = _footerBar.IsKeyboardFocusWithin;
+                if (!_isShareSelecting) ShowPlaybackBar(true);
+                UpdatePlaybackBar();
+            }
             if (HandleOffsetKeyDown(e)) return;
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
             if (key == Key.Escape && _isShareSelecting)
@@ -582,6 +634,8 @@ internal sealed partial class ClassicLyricsWindow : Window
         PreviewMouseMove += (_, e) =>
         {
             var pos = e.GetPosition(this);
+            if (!_pointerInside || _keyboardPlayback || _footerBar.IsMouseCaptureWithin)
+                SetPointerInside(ContainsPointer(pos));
             var inCaptionRevealZone = !_isShareSelecting
                 && (pos.Y >= 0 && pos.Y <= 44 || (pos.Y <= 86 && pos.X >= Math.Max(0, ActualWidth - 200)) || _captionBar.IsMouseOver);
             if (inCaptionRevealZone)
@@ -608,6 +662,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         };
         MouseLeave += (_, _) =>
         {
+            SetPointerInside(false);
             _pendingWindowDragStart = null;
             ScheduleCaptionBarHide(delayMs: 120);
         };
@@ -737,6 +792,45 @@ internal sealed partial class ClassicLyricsWindow : Window
             hover.Setters.Add(new Setter(BackgroundProperty, hoverBackground));
         template.Triggers.Add(hover);
         return template;
+    }
+
+    private bool ContainsPointer(Point pos) => new Rect(RenderSize).Contains(pos);
+
+    private void SetPointerInside(bool inside)
+    {
+        _pointerInside = inside;
+        _keyboardPlayback = false;
+        UpdatePlaybackBar();
+    }
+
+    private bool KeepPlaybackBarVisible => !_isShareSelecting &&
+        (!_settings.AutoHidePlaybackBar || _pointerInside || _keyboardPlayback
+            || _footerBar.IsMouseCaptureWithin || _offsetPopup.IsOpen);
+
+    private void UpdatePlaybackBar(bool immediate = false)
+    {
+        if (immediate || _isShareSelecting || KeepPlaybackBarVisible)
+        {
+            _hidePlayback.Stop();
+            ShowPlaybackBar(KeepPlaybackBarVisible, animate: !immediate && !_isShareSelecting);
+        }
+        else if (!_hidePlayback.IsEnabled) _hidePlayback.Start();
+    }
+
+    private void ShowPlaybackBar(bool visible, bool animate = true)
+    {
+        if (animate && _playbackLayer.IsHitTestVisible == visible) return;
+        var from = _playbackLayer.Opacity;
+        _playbackLayer.IsHitTestVisible = visible;
+        _playbackLayer.BeginAnimation(OpacityProperty, null);
+        _playbackLayer.Opacity = visible ? 1 : 0;
+        if (animate && SystemParameters.ClientAreaAnimation)
+            _playbackLayer.BeginAnimation(OpacityProperty, new DoubleAnimation(from, _playbackLayer.Opacity,
+                TimeSpan.FromMilliseconds(visible ? 140 : 190))
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop,
+            });
     }
 
     private void OnPlayingChanged(bool playing) => Dispatcher.BeginInvoke(UpdateRefreshTimer);
@@ -989,6 +1083,7 @@ internal sealed partial class ClassicLyricsWindow : Window
 
     public void ReloadLyricsDisplay()
     {
+        UpdatePlaybackBar();
         Topmost = _settings.ClassicTopmost;
         ApplyActivePalette();
         UpdateTranslateButton();
@@ -1364,26 +1459,27 @@ internal sealed partial class ClassicLyricsWindow : Window
 
     private double CurrentMainFontSize()
     {
-        var width = _scroll.ActualWidth;
-        return width > 1600 ? 64 : width > 800 ? 48 : ActualWidth >= 768 ? 32 : 24;
+        var widthSize = 8 + _scroll.ActualWidth * 0.031;
+        var heightSize = _scroll.ActualHeight * 0.064;
+        return Math.Round(Math.Clamp(Math.Min(widthSize, heightSize), 24, 64) * 2) / 2;
     }
 
     private void ResizeLyrics()
     {
         var width = _scroll.ActualWidth;
         if (width <= 0) return;
-        var side = width < 600 ? 24 : width < 900 ? 40 : Math.Max(64, (width - 1024) / 2);
-        var top = width < 600 ? 36 : 64;
+        var size = CurrentMainFontSize();
+        var side = Math.Round(Math.Max(Math.Max(28, width * 0.15 - 48), (width - size * 21) / 2));
+        var top = Math.Clamp(_scroll.ActualHeight * 0.12, 44, 112);
+        _topFade.Height = Math.Clamp(_scroll.ActualHeight * 0.09, 32, 96);
+        _bottomFade.Height = _topFade.Height;
         if (_isShareSelecting)
         {
             side = Math.Max(16, side - 12);
             top = Math.Max(top, 78);
         }
-        var bottom = _isShareSelecting
-            ? Math.Max(104, _scroll.ActualHeight / 2)
-            : _scroll.ActualHeight / 2;
+        var bottom = Math.Max(104, _scroll.ActualHeight * 0.64);
         _lines.Margin = new Thickness(side, top, side, bottom);
-        var size = CurrentMainFontSize();
         foreach (LyricRow line in _lines.Children)
             line.ApplySizing(size);
         if (_activeIndex >= 0 && !_isAnimatingTranslation && !_isShareSelecting) _resumeScrollPending = true;
@@ -1480,7 +1576,12 @@ internal sealed partial class ClassicLyricsWindow : Window
         CancelScrollAnimation();
         var start = _scroll.VerticalOffset;
         var y = active.Main.TranslatePoint(new Point(0, 0), _scroll).Y;
-        var offset = Math.Clamp(start + y + (active.Main.ActualHeight - _scroll.ViewportHeight) / 2, 0, _scroll.ScrollableHeight);
+        // 以双语整组为锚点。短窗口中也要为两行播放控件留出空间。
+        var anchor = Math.Min(_scroll.ViewportHeight * 0.45,
+            (_scroll.ViewportHeight - _footerBar.ActualHeight) * 0.54);
+        var block = active.TextHeight;
+        var top = Math.Max(16, anchor - block / 2);
+        var offset = Math.Clamp(start + y - top, 0, _scroll.ScrollableHeight);
         var distance = Math.Abs(offset - start);
         if (distance <= 1) return;
 
@@ -1702,8 +1803,7 @@ internal sealed partial class ClassicLyricsWindow : Window
     {
         if (index == _activeIndex) return Colors.White;
         if (index > _activeIndex) return _subdued;
-        return Color.FromRgb((byte)((_subdued.R + _background.R) / 2),
-            (byte)((_subdued.G + _background.G) / 2), (byte)((_subdued.B + _background.B) / 2));
+        return BlendColor(_background, _subdued, 0.66);
     }
 
     private void SetRowVisual(LyricRow? row, int index, bool animate, bool isHovered = false)
@@ -2439,12 +2539,11 @@ internal sealed partial class ClassicLyricsWindow : Window
     /// <summary>歌词面板上、左、右三条边缘留白宽度（0 表示完全贴边占满）。</summary>
     private const double PanelChromeGap = 0;
 
-    /// <summary>歌词面板底部左右倒角半径，与底部播放控制栏衔接时呈卡片式圆角过渡。</summary>
+    /// <summary>窗口底部两角的圆角半径。</summary>
     private const double PanelBottomCornerRadius = 12;
 
     /// <summary>
-    /// 歌词面板与窗口边缘之间的留白（上、左、右贴边占满，避免与窗口顶角圆角叠加露出暗角；
-    /// 底部保留卡片式倒角并裁剪内容区域，与深色播放控制栏自然过渡）。
+    /// 歌词面板始终铺满窗口，不为播放栏预留空白。
     /// </summary>
     private void UpdatePanelFrame()
     {
@@ -3170,7 +3269,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         }
 
         /// <summary>
-        /// 采用经典的紧凑歌词版式基准（正文 1.2 行高、译文 1.3 行高、0.62 字号行距），
+        /// 采用经典的紧凑歌词版式基准（正文 1.2 行高、译文 1.3 行高、0.56 字号行距），
         /// 并支持乘上用户在设置里调整的行距档位倍率。
         /// </summary>
         public void ApplySizing(double mainSize)
@@ -3182,7 +3281,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             Main.LineHeight = mainSize * 1.2 * LineHeightScale;
             if (_sub is not null)
             {
-                var subSize = Math.Max(14, Math.Round(mainSize * 0.56));
+                var subSize = Math.Max(14, Math.Round(mainSize * 0.52));
                 _sub.FontSize = subSize;
                 _sub.LineHeight = subSize * 1.3 * LineHeightScale;
             }
@@ -3210,7 +3309,7 @@ internal sealed partial class ClassicLyricsWindow : Window
             }
 
             _cardBorder.Margin = new Thickness(0);
-            var gap = Math.Max(4, mainSize * 0.62 * GapScale);
+            var gap = Math.Max(4, mainSize * 0.56 * GapScale);
             if (_sub is not null && _slot is not null)
             {
                 _sub.Margin = new Thickness(0, Math.Max(2, Math.Round(mainSize * 0.08)), 0, 0);
@@ -3221,6 +3320,8 @@ internal sealed partial class ClassicLyricsWindow : Window
                 Main.Margin = new Thickness(0, 0, 0, gap);
             }
         }
+
+        public double TextHeight => Main.ActualHeight + (_slot?.ActualHeight ?? 0);
 
         public void SetUnderline(bool underline)
         {

@@ -281,6 +281,7 @@ internal sealed partial class ClassicLyricsWindow
         _resumeScrollPending = false;
 
         _isShareSelecting = true;
+        UpdatePlaybackBar(immediate: true);
         HideCaptionBar(animate: false);
         _shareSelectionLyrics = _lyrics;
         _hoveredShareLineIndex = null;
@@ -354,6 +355,7 @@ internal sealed partial class ClassicLyricsWindow
         if (!_isShareSelecting && _selectedShareLines.Count == 0) return;
 
         _isShareSelecting = false;
+        UpdatePlaybackBar(immediate: true);
         _shareSelectionLyrics = null;
         _hoveredShareLineIndex = null;
         _selectedShareLines.Clear();

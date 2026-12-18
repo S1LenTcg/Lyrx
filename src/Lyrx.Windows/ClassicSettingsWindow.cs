@@ -368,6 +368,14 @@ internal sealed class ClassicSettingsWindow : Window
             "将歌词窗口固定在其他窗口最前方，适合小窗模式",
             topmostToggle));
 
+        var autoHideToggle = CreateToggleSwitch(settings.AutoHidePlaybackBar, val =>
+        {
+            settings.AutoHidePlaybackBar = val;
+            SaveAndNotify();
+        });
+        windowCard.Children.Add(CreateSettingRow("自动隐藏播放栏",
+            "鼠标移出窗口时淡出，移回或用键盘操作时显示", autoHideToggle));
+
         var karaokeToggle = CreateToggleSwitch(settings.CharacterKaraoke, val =>
         {
             settings.CharacterKaraoke = val;
@@ -780,6 +788,7 @@ internal sealed class ClassicSettingsWindow : Window
             timingDiagnosticsToggle.IsChecked = settings.TimingDiagnosticsEnabled;
             showTransToggle.IsChecked = settings.ClassicShowTranslation;
             topmostToggle.IsChecked = settings.ClassicTopmost;
+            autoHideToggle.IsChecked = settings.AutoHidePlaybackBar;
             karaokeToggle.IsChecked = settings.CharacterKaraoke;
             SelectThemeByIndex(FindThemeIndex(settings.ClassicBackgroundMode), notify: false);
             trackStatusText.Text = getTrackSummary();

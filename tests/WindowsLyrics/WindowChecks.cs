@@ -1,0 +1,154 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Musebase.Core;
+using Musebase.Engine;
+using Musebase.Windows.Services;
+
+namespace Musebase.Windows;
+
+// Build with WindowChecks.targets in a separate output folder. No media connection or user settings.
+internal static class WindowChecks
+{
+    [STAThread]
+    public static void Main()
+    {
+        var app = new Application();
+        var settings = new AppSettings { ClassicShowTranslation = true, ClassicBackgroundMode = "burgundy" };
+        var player = new NowPlayingService();
+        using var engine = new LyricsCoordinator(player, new WpfEngineDispatcher(app.Dispatcher)) { TargetLanguage = "zh" };
+        var window = new ClassicLyricsWindow(engine, player, settings, _ => {}, () => {}, () => {});
+        window.CheckDesktopLayout();
+    }
+}
+
+internal sealed partial class ClassicLyricsWindow
+{
+    private static void Pump(int ms)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+    }
+
+    internal void CheckDesktopLayout()
+    {
+        var root = (FrameworkElement)Content;
+        var pairs = new (string Main, string Translation)[] {
+            ("I watched the harbour turn to gold", "我看着海港染成了金色"),
+            ("We left the windows open wide", "我们把窗户敞开"),
+            ("A paper map across your knees", "一张纸地图铺在你的膝上"),
+            ("The last train slips out of sight", "末班车消失在视线尽头"),
+            ("And all the streetlights flicker on", "街灯一盏一盏亮起"),
+            ("We follow the last light home", "我们循着最后一缕光回家"),
+            ("The city hums beneath our feet", "城市在脚下轻轻哼唱"),
+            ("There’s still a little summer left", "夏天还剩下那么一点"),
+            ("In every corner of this street", "在这条街的每个转角"),
+            ("You turn around to catch the sound", "你转过身去听那阵声响"),
+            ("A quiet song, a long way home", "一首轻轻的歌，一条长长的归途"),
+            ("沿着河岸走到天色渐暗，等最后一班渡船驶回灯火通明的港湾", "We wait by the river for the last ferry home")
+        };
+        _lyrics = new Lyrics(pairs.Select((p,i) => {
+            var line = new LyricsLine(p.Main, i * 4);
+            line.Attachments["tr"] = p.Translation;
+            return line;
+        }).ToList());
+        _title.Text = "Last Light"; _artist.Text = "Lyrx Studio";
+        _elapsed.Text = "1:18"; _remaining.Text = "−2:16";
+        _progress.Maximum = 214; _progress.Value = 78;
+        UpdateTransport(new TransportState(new PlaybackControls(true,true,true),true,true,false,null,true,true));
+        var cover = new DrawingVisual();
+        using (var g = cover.RenderOpen())
+        {
+            g.DrawRectangle(new LinearGradientBrush(Color.FromRgb(70,19,51), Color.FromRgb(255,139,86),90), null, new Rect(0,0,120,120));
+            g.DrawEllipse(Brushes.Bisque,null,new Point(63,54),30,30);
+            for (int i=0; i<4; i++)
+                g.DrawEllipse(new SolidColorBrush(Color.FromRgb((byte)(153-35*i),30,54)),null,new Point(i%2==0?94:22,114+12*i),106,54);
+        }
+        var bitmap = new RenderTargetBitmap(120,120,96,96,PixelFormats.Pbgra32);
+        bitmap.Render(cover); _cover.Source = bitmap;
+        RenderLyrics();
+        _activeIndex = 5;
+        ApplyActivePalette();
+        Pump(320);
+        void Require(bool ok, string message)
+        {
+            if (!ok) throw new InvalidOperationException(message);
+        }
+        void Render(string name, int w, int h)
+        {
+            root.UpdateLayout();
+            var pixels = new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);
+            pixels.Render(root);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(pixels));
+            using var file = File.Create(Path.Combine(AppContext.BaseDirectory, name + ".png"));
+            png.Save(file);
+        }
+        double lastSize = 0;
+        foreach (var (width, height) in new[]{(480,390),(720,550),(779,600),(780,600),(800,600),(801,600),(1060,750),(1440,900),(1920,1080)})
+        {
+            root.Measure(new Size(width,height));
+            root.Arrange(new Rect(0,0,width,height));
+            root.UpdateLayout();
+            ResizeLyrics();
+            root.UpdateLayout();
+            FollowActiveLine(false);
+            root.UpdateLayout();
+            var row = _rows[_activeIndex];
+            var y = row.TranslatePoint(new Point(), root).Y;
+            var center = _play.TranslatePoint(new Point(_play.ActualWidth/2,0),root).X;
+            var size = row.Main.FontSize;
+            Console.WriteLine($"{width} x {height} font={size} center={center:F1} line={y:F1} bar={_footerBar.ActualHeight}");
+            Require(y > 0 && y + row.TextHeight <= height - _footerBar.ActualHeight, "current line behind toolbar");
+            Require(Math.Abs(center-width/2.0)<2,"transport off center");
+            if (width == 801) Require(Math.Abs(size-lastSize) <= .5, "font jump");
+            lastSize = size;
+            _pointerInside = true; UpdatePlaybackBar(true);
+            if (width is 480 or 1060 or 1440) Render($"with-bar-{width}",width,height);
+            _pointerInside = false; UpdatePlaybackBar(true);
+            Require(_playbackLayer.Opacity == 0 && !_playbackLayer.IsHitTestVisible, "hidden playback bar intercepts clicks");
+            if (width is 480 or 1060 or 1440) Render($"lyrics-{width}", width,height);
+            Require(Math.Abs(y-row.TranslatePoint(new Point(),root).Y)<.1, "lyric shifted on hide");
+            _activeIndex = pairs.Length - 1;
+            ApplyActivePalette();
+            FollowActiveLine(false);
+            root.UpdateLayout();
+            var last = _rows[_activeIndex];
+            var lastY = last.TranslatePoint(new Point(), root).Y;
+            Require(lastY >= 0 && lastY + last.TextHeight <= height - _footerBar.ActualHeight,
+                "wrapped last line covered at " + width);
+            if (width == 480) Render("wrapped",width,height);
+            _activeIndex = 5;
+            ApplyActivePalette();
+        }
+        void MouseEvent(RoutedEvent routedEvent) => RaiseEvent(new System.Windows.Input.MouseEventArgs(
+            System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = routedEvent });
+        MouseEvent(MouseEnterEvent);
+        MouseEvent(MouseLeaveEvent);
+        Pump(100); MouseEvent(MouseEnterEvent); Pump(500);
+        Require(_playbackLayer.Opacity == 1, "rapid return lost the toolbar");
+        MouseEvent(MouseLeaveEvent); Pump(550);
+        Require(_playbackLayer.Opacity == 0, "leave timer failed");
+        _settings.AutoHidePlaybackBar=false; UpdatePlaybackBar(true);
+        Require(_playbackLayer.Opacity==1, "always-show setting failed");
+        EnterShareSelectionMode(5);
+        Require(_playbackLayer.Opacity==0, "share actions obscured");
+        ExitShareSelectionMode(false);
+        Require(_playbackLayer.Opacity==1, "playback bar missing after selection");
+        SetCurrentValue(TranslationProgressProperty, 0d);
+        root.Measure(new Size(1060,750));
+        root.Arrange(new Rect(0,0,1060,750));
+        root.UpdateLayout();
+        FollowActiveLine(false);
+        root.UpdateLayout();
+        Require(_rows[5].TextHeight <= _rows[5].Main.ActualHeight + 1,"hidden translation reserves height");
+        Render("single",1060,750);
+        Console.WriteLine("PASS: playback visibility, interruption, layout and current line");
+    }
+}

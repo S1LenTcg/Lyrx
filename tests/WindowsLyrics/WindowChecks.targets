@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Lyrx.Windows'">
+    <StartupObject>Musebase.Windows.WindowChecks</StartupObject>
+    <OutputType>Exe</OutputType>
+    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Lyrx.Windows'">
+    <Compile Include="$(MSBuildThisFileDirectory)WindowChecks.cs" />
+  </ItemGroup>
+</Project>

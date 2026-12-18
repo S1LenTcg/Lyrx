@@ -23,6 +23,7 @@ public sealed class AppSettings
     public double ClassicLyricsHeight { get; set; } = 750;
     public bool ClassicShowTranslation { get; set; }
     public bool ClassicTopmost { get; set; }
+    public bool AutoHidePlaybackBar { get; set; } = true;
     public string ClassicBackgroundMode { get; set; } = "dynamic";
     public string? ClassicLyricsFont { get; set; }
     public string LyricShareStyle { get; set; } = "spotify";
