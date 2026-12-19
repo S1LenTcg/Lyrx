@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Musebase.Core.Palette;
@@ -41,13 +42,38 @@ internal static class ClassicLyricsPalette
         return coverPalette;
     }
 
-    public static (Color Background, Color Subdued) FromCover(BitmapSource? cover)
+    // Avoid an intermediate 160px resize before palette sampling. Bound large images
+    // at decode time so only one frozen bitmap has to travel back to the UI.
+    internal static BitmapImage DecodeCover(byte[] bytes)
     {
+        const int maxEdge = 1024;
+        using var header = new MemoryStream(bytes, writable: false);
+        var decoder = BitmapDecoder.Create(header, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+        if (decoder.Frames.Count == 0) throw new FileFormatException("No cover frame");
+        var frame = decoder.Frames[0];
+        using var stream = new MemoryStream(bytes, writable: false);
+        var bitmap = new BitmapImage();
+        bitmap.BeginInit();
+        bitmap.CacheOption = BitmapCacheOption.OnLoad;
+        bitmap.StreamSource = stream;
+        if (Math.Max(frame.PixelWidth, frame.PixelHeight) > maxEdge)
+        {
+            if (frame.PixelWidth >= frame.PixelHeight) bitmap.DecodePixelWidth = maxEdge;
+            else bitmap.DecodePixelHeight = maxEdge;
+        }
+        bitmap.EndInit();
+        bitmap.Freeze();
+        return bitmap;
+    }
+
+    public static (Color Background, Color Subdued) FromCover(BitmapSource? cover, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
         var pixels = SamplePixels(cover);
         if (pixels.Length == 0)
             return (ThemePresets[0].Background, ThemePresets[0].Subdued);
 
-        var palette = CoverPaletteExtractor.ExtractFromBgra32(pixels);
+        var palette = CoverPaletteExtractor.ExtractFromBgra32(pixels, cancellationToken: ct);
         return (
             Color.FromRgb(palette.Background.R, palette.Background.G, palette.Background.B),
             Color.FromRgb(palette.Subdued.R, palette.Subdued.G, palette.Subdued.B));
@@ -210,7 +236,7 @@ internal static class ClassicLyricsPalette
         return LiftToShareBrightness(FromHsl(hue, targetSat, targetLight), minLuminance: 0.065, maxLuminance: 0.175);
     }
 
-    private static byte[] SamplePixels(BitmapSource? cover)
+    internal static byte[] SamplePixels(BitmapSource? cover)
     {
         if (cover is null || cover.PixelWidth <= 0 || cover.PixelHeight <= 0)
             return [];

@@ -15,14 +15,14 @@ namespace Musebase.Windows;
 internal static class WindowChecks
 {
     [STAThread]
-    public static void Main()
+    public static void Main(string[] covers)
     {
         var app = new Application();
         var settings = new AppSettings { ClassicShowTranslation = true, ClassicBackgroundMode = "burgundy" };
         var player = new NowPlayingService();
         using var engine = new LyricsCoordinator(player, new WpfEngineDispatcher(app.Dispatcher)) { TargetLanguage = "zh" };
         var window = new ClassicLyricsWindow(engine, player, settings, _ => {}, () => {}, () => {});
-        window.CheckDesktopLayout();
+        window.CheckDesktopLayout(covers);
         SearchWindow.CheckCorrection(app.Dispatcher);
     }
 }
@@ -128,7 +128,7 @@ internal sealed partial class ClassicLyricsWindow
         Dispatcher.PushFrame(frame);
     }
 
-    internal void CheckDesktopLayout()
+    internal void CheckDesktopLayout(string[] covers)
     {
         var root = (FrameworkElement)Content;
         var pairs = new (string Main, string Translation)[] {
@@ -245,8 +245,8 @@ internal sealed partial class ClassicLyricsWindow
             var luminance = ClassicLyricsPalette.RelativeLuminance(bg);
             var whiteContrast = 1.05 / (luminance + .05);
             var subduedContrast = (ClassicLyricsPalette.RelativeLuminance(text) + .05) / (luminance + .05);
-            Require(whiteContrast > 4.35, "low contrast on " + color);
-            Require(subduedContrast > (whiteContrast >= 5.5 ? 4.5 : 3.55), "dim future lyrics on " + color);
+            Require(whiteContrast >= 4.5, "low contrast on " + color);
+            Require(subduedContrast >= (whiteContrast >= 5.5 ? 4.5 : 3.8), "dim future lyrics on " + color);
         }
         var mixed = "光 e\u0301 🎵 Go";
         var tags = new InlineTimeTags([new(1,.3), new(3,.6), new(6,1)], 1.5);
@@ -323,6 +323,22 @@ internal sealed partial class ClassicLyricsWindow
                 row.UpdateKaraokeProgress(1.75,_subdued,Colors.White,true);
                 Pump(690);
                 Render("karaoke",width,height);
+                // Optional local covers exercise the same worker and UI handoff as playback.
+                for (int i = 0; i < covers.Length; i++)
+                {
+                    var bytes = File.ReadAllBytes(covers[i]);
+                    var prepared = PrepareCoverAsync(bytes, CancellationToken.None)
+                        .WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                    _track = new TrackInfo($"Preview {i+1}", "Lyrx Studio", "Test", TimeSpan.FromSeconds(214), "Test");
+                    CancelCoverLoad();
+                    ApplyPreparedCover(prepared, _track, _coverGeneration, false, CancellationToken.None);
+                    Pump(700);
+                    Require(((SolidColorBrush)_panel.Background).Color == prepared.Background, "cover did not settle");
+                    Console.WriteLine($"Preview {i+1}: {prepared.Background}");
+                    Render($"cover-{i+1:D2}",width,height);
+                }
+                _cover.Source = bitmap;
+                _coverBytes = null;
                 _settings.ClassicBackgroundMode = "burgundy";
                 ApplyActivePalette();
                 Pump(690);
@@ -414,6 +430,7 @@ internal sealed partial class ClassicLyricsWindow
         Require(_rows[5].TextHeight <= _rows[5].Main.ActualHeight + 1,"hidden translation reserves height");
         Render("single",1060,750);
         CheckRapidCoverTransitions();
+        CheckBackgroundCoverLoad();
         Console.WriteLine("PASS: playback visibility, interruption, layout, rapid 20-track palette transitions and current line");
     }
 
@@ -445,7 +462,6 @@ internal sealed partial class ClassicLyricsWindow
             _track = nextTrack;
             CancelCoverLoad();
             Require(_coverGeneration > prevGen, "cover generation did not advance on track switch");
-            long staleGen = prevGen;
             prevGen = _coverGeneration;
 
             var c = cycle[i % cycle.Length];
@@ -460,13 +476,61 @@ internal sealed partial class ClassicLyricsWindow
             double midLum = ClassicLyricsPalette.RelativeLuminance(panelBrush.Color);
             Require(midLum < 0.25, $"palette transition flashed bright (lum={midLum:F4}) at step {i}");
 
-            // Simulate late arrival of stale previous track's cover task: generation guard must reject it
-            bool staleRejected = staleGen != _coverGeneration || !SameTrackIdentity(_track, new TrackInfo("Stale", "Old", "", TimeSpan.Zero, "Test"));
-            Require(staleRejected, "stale cover generation was not rejected");
         }
 
         Pump(660);
         Require(_background == lastExpected.Background && panelBrush.Color == lastExpected.Background,
             $"final background after 20 rapid switches ({panelBrush.Color}) did not settle on 20th track ({lastExpected.Background})");
+    }
+
+    private void CheckBackgroundCoverLoad()
+    {
+        static byte[] Encode(int width, int height, byte tint)
+        {
+            var data = new byte[width * height * 4];
+            for (int i = 0; i < width * height; i++)
+            {
+                data[i * 4] = tint;
+                data[i * 4 + 1] = (byte)(i % width * 255 / width);
+                data[i * 4 + 2] = (byte)(i / width * 255 / height);
+                data[i * 4 + 3] = 255;
+            }
+            var image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, data, width * 4);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using var stream = new MemoryStream();
+            encoder.Save(stream);
+            return stream.ToArray();
+        }
+
+        var oldTrack = _track!;
+        var oldGeneration = _coverGeneration;
+        var pending = PrepareCoverAsync(Encode(320, 1280, 10), CancellationToken.None);
+        CancelCoverLoad();
+        var track = _track = new TrackInfo("New", "Test", "Album", TimeSpan.FromMinutes(3), "Test");
+        var bytes = Encode(600, 600, 220);
+        var latest = PrepareCoverAsync(bytes, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        var late = pending.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        if (!latest.Bitmap.IsFrozen || latest.Bitmap.PixelWidth != 600 || late.Bitmap.PixelHeight != 1024)
+            throw new InvalidOperationException("Wrong cover size or unsafe cross-thread bitmap");
+        ApplyPreparedCover(latest, track, _coverGeneration, true, CancellationToken.None);
+        // Deliver old results after the latest one, isolating each guard independently.
+        ApplyPreparedCover(late, track, oldGeneration, false, CancellationToken.None);
+        ApplyPreparedCover(late, oldTrack, _coverGeneration, false, CancellationToken.None);
+        ApplyPreparedCover(late, track, _coverGeneration, false, new CancellationToken(true));
+        if (_cover.Source != latest.Bitmap || _coverBytes != bytes || !_coverFromSmtc ||
+            _coverBackground != latest.Background || _coverSubdued != latest.Subdued)
+            throw new InvalidOperationException("Late cover replaced current artwork or colors");
+        var cancelled = new CancellationToken(true);
+        try
+        {
+            PrepareCoverAsync(bytes, cancelled).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            throw new InvalidOperationException("Cancelled decode returned a cover");
+        }
+        catch (OperationCanceledException e) when (e.CancellationToken == cancelled) { }
+        ResetCoverPalette();
+        if ((_coverBackground, _coverSubdued) != ClassicLyricsPalette.FromCover(null))
+            throw new InvalidOperationException("Missing cover did not restore dynamic fallback");
+        Console.WriteLine("PASS: background decode, limits, cancellation, stale cover rejection and fallback");
     }
 }

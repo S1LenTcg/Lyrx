@@ -25,9 +25,9 @@ namespace Musebase.Windows;
 internal sealed partial class ClassicLyricsWindow : Window
 {
     private static readonly Brush Chrome = new SolidColorBrush(Color.FromRgb(18, 18, 18));
-    private static readonly Color DefaultBackground = Color.FromRgb(51, 51, 51);
-    private static readonly Color DefaultSubdued = Color.FromRgb(179, 179, 179);
-    private static readonly Brush Muted = new SolidColorBrush(DefaultSubdued);
+    private static readonly Color DefaultBackground = ClassicLyricsPalette.ThemePresets[0].Background;
+    private static readonly Color DefaultSubdued = ClassicLyricsPalette.ThemePresets[0].Subdued;
+    private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(179, 179, 179));
     private static readonly KeySpline ScrollSpline = new(0.24, 0.08, 0.18, 1.0);
     private static readonly IEasingFunction TranslationEase = new CubicEase { EasingMode = EasingMode.EaseOut };
     private static readonly DependencyProperty FollowOffsetProperty = DependencyProperty.Register(
@@ -1805,20 +1805,8 @@ internal sealed partial class ClassicLyricsWindow : Window
                 return;
             }
 
-            _coverBytes = bytes;
-            using var stream = new MemoryStream(bytes);
-            var cover = new BitmapImage();
-            cover.BeginInit();
-            cover.StreamSource = stream;
-            cover.DecodePixelWidth = 160;
-            cover.CacheOption = BitmapCacheOption.OnLoad;
-            cover.EndInit();
-            cover.Freeze();
-            _cover.Source = cover;
-            _coverFromSmtc = fromSmtc;
-
-            (_coverBackground, _coverSubdued) = ClassicLyricsPalette.FromCover(cover);
-            ApplyActivePalette();
+            var prepared = await PrepareCoverAsync(bytes, ct);
+            ApplyPreparedCover(prepared, track, generation, fromSmtc, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1840,6 +1828,28 @@ internal sealed partial class ClassicLyricsWindow : Window
                 _coverWaitingOnlineFallback = false;
             }
         }
+    }
+
+    private sealed record PreparedCover(byte[] Bytes, BitmapImage Bitmap, Color Background, Color Subdued);
+
+    private static Task<PreparedCover> PrepareCoverAsync(byte[] bytes, CancellationToken ct) =>
+        Task.Run(() =>
+        {
+            var bitmap = ClassicLyricsPalette.DecodeCover(bytes);
+            var (background, subdued) = ClassicLyricsPalette.FromCover(bitmap, ct);
+            return new PreparedCover(bytes, bitmap, background, subdued);
+        }, ct);
+
+    private void ApplyPreparedCover(PreparedCover cover, TrackInfo track, long generation, bool fromSmtc, CancellationToken ct)
+    {
+        // A thumbnail refresh can supersede a request even without a track change.
+        if (ct.IsCancellationRequested || generation != _coverGeneration || !SameTrackIdentity(_track, track)) return;
+        _coverBytes = cover.Bytes;
+        _cover.Source = cover.Bitmap;
+        _coverFromSmtc = fromSmtc;
+        _coverBackground = cover.Background;
+        _coverSubdued = cover.Subdued;
+        ApplyActivePalette();
     }
 
     private void ApplyActivePalette()

@@ -43,8 +43,10 @@ public static class CoverPaletteExtractor
     /// <summary>
     /// 从 BGRA32 字节缓冲区（每像素 4 字节：B, G, R, A，建议缩放至最长边 ≤ 64）提取歌词页背景色与待唱行颜色。
     /// </summary>
-    public static CoverReadingPalette ExtractFromBgra32(ReadOnlySpan<byte> bgraPixels, int maxColors = 20)
+    public static CoverReadingPalette ExtractFromBgra32(ReadOnlySpan<byte> bgraPixels, int maxColors = 20,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (bgraPixels.Length < 4)
             return new CoverReadingPalette(DefaultBackground, DefaultSubdued);
 
@@ -64,7 +66,7 @@ public static class CoverPaletteExtractor
             AccumulatePixel(r, g, b, a, opaquePixels, colorAlphaWeights, ref totalVisibleWeight, ref weightedLightSum);
         }
 
-        return ExtractEnsemble(opaquePixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, maxColors);
+        return ExtractEnsemble(opaquePixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, maxColors, cancellationToken);
     }
 
     /// <summary>
@@ -102,14 +104,17 @@ public static class CoverPaletteExtractor
         Dictionary<uint, double> colorAlphaWeights,
         double totalVisibleWeight,
         double weightedLightSum,
-        int maxColors)
+        int maxColors, CancellationToken cancellationToken = default)
     {
+        if (opaquePixels.Count == 0) return new(DefaultBackground, DefaultSubdued);
+        var pixels = opaquePixels.ToArray();
         int baseK = Math.Clamp(maxColors, 8, 64);
         var results = new List<CoverReadingPalette>(EnsembleOffsets.Length);
         foreach (int off in EnsembleOffsets)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int k = Math.Max(4, baseK + off);
-            results.Add(ExtractCore(opaquePixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, k));
+            results.Add(ExtractCore(pixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, k));
         }
 
         var labs = results.Select(r => ToLab(r.Background)).ToArray();
@@ -148,20 +153,17 @@ public static class CoverPaletteExtractor
     }
 
     private static CoverReadingPalette ExtractCore(
-        List<uint> opaquePixels,
+        uint[] opaquePixels,
         Dictionary<uint, double> colorAlphaWeights,
         double totalVisibleWeight,
         double weightedLightSum,
         int maxColors)
     {
         var fallback = new CoverReadingPalette(DefaultBackground, DefaultSubdued);
-        if (totalVisibleWeight <= 1e-6 || opaquePixels.Count == 0)
-            return fallback;
-
         double coverMeanLightness = weightedLightSum / totalVisibleWeight;
 
         // 1. Celebi 确定性聚类，并将半透明像素权重精确归并至最近质心
-        var rawQuantized = QuantizerCelebi.Quantize(opaquePixels.ToArray(), (uint)Math.Max(4, maxColors));
+        var rawQuantized = QuantizerCelebi.Quantize(opaquePixels, (uint)maxColors);
         var centroids = rawQuantized.Keys.OrderBy(k => k).ToArray();
         var nodes = new List<MutableCluster>(centroids.Length);
         foreach (uint c in centroids)
@@ -198,42 +200,7 @@ public static class CoverPaletteExtractor
         }
         nodes.RemoveAll(n => n.Weight <= 1e-9);
 
-        // 2. 第一轮合并：CIEDE2000 <= 8.5 细粒度同色去重
-        bool mergedAny = true;
-        while (mergedAny && nodes.Count > 1)
-        {
-            mergedAny = false;
-            int bestI = -1, bestJ = -1;
-            double bestDe = 8.5;
-            for (int i = 0; i < nodes.Count; i++)
-            {
-                var ci = new RgbColor((byte)Math.Round(nodes[i].R), (byte)Math.Round(nodes[i].G), (byte)Math.Round(nodes[i].B));
-                var labI = ToLab(ci);
-                for (int j = i + 1; j < nodes.Count; j++)
-                {
-                    var cj = new RgbColor((byte)Math.Round(nodes[j].R), (byte)Math.Round(nodes[j].G), (byte)Math.Round(nodes[j].B));
-                    double de = DeltaE2000(labI, ToLab(cj));
-                    if (de <= bestDe)
-                    {
-                        bestDe = de;
-                        bestI = i;
-                        bestJ = j;
-                    }
-                }
-            }
-            if (bestI >= 0)
-            {
-                var a = nodes[bestI];
-                var b = nodes[bestJ];
-                double wSum = a.Weight + b.Weight;
-                a.R = (a.R * a.Weight + b.R * b.Weight) / wSum;
-                a.G = (a.G * a.Weight + b.G * b.Weight) / wSum;
-                a.B = (a.B * a.Weight + b.B * b.Weight) / wSum;
-                a.Weight = wSum;
-                nodes.RemoveAt(bestJ);
-                mergedAny = true;
-            }
-        }
+        MergeSimilarColors(nodes);
 
         // 3. 第二轮合并：先以宽松门限 (0.024) 聚合同一色相的明暗阴影面（避免深色背景面被拆碎），随后再做感知彩色门控
         var preChromatic = new List<SwatchNode>();
@@ -406,6 +373,54 @@ public static class CoverPaletteExtractor
         double minSubContrast = WhiteContrast(bg) >= 5.5 ? 4.55 : Math.Max(3.80, WhiteContrast(bg) * 0.80);
         var subdued = BuildSubdued(bg, minSubContrast);
         return new CoverReadingPalette(bg, subdued);
+    }
+
+    // 每次合并只改变一个质心。保留原索引及遍历顺序，等距时仍取最后一对。
+    private static void MergeSimilarColors(List<MutableCluster> nodes)
+    {
+        if (nodes.Count < 2) return;
+        static LabColor Lab(MutableCluster n) =>
+            ToLab(new((byte)Math.Round(n.R), (byte)Math.Round(n.G), (byte)Math.Round(n.B)));
+
+        var labs = nodes.Select(Lab).ToArray();
+        var distances = new double[nodes.Count, nodes.Count];
+        for (int i = 0; i < nodes.Count; i++)
+            for (int j = i + 1; j < nodes.Count; j++)
+                distances[i, j] = DeltaE2000(labs[i], labs[j]);
+
+        while (true)
+        {
+            int left = -1, right = -1;
+            double best = 8.5;
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                if (nodes[i].Weight == 0) continue;
+                for (int j = i + 1; j < nodes.Count; j++)
+                {
+                    if (nodes[j].Weight == 0 || distances[i, j] > best) continue;
+                    best = distances[i, j];
+                    left = i;
+                    right = j;
+                }
+            }
+            if (left < 0) break;
+            var a = nodes[left];
+            var b = nodes[right];
+            double weight = a.Weight + b.Weight;
+            a.R = (a.R * a.Weight + b.R * b.Weight) / weight;
+            a.G = (a.G * a.Weight + b.G * b.Weight) / weight;
+            a.B = (a.B * a.Weight + b.B * b.Weight) / weight;
+            a.Weight = weight;
+            b.Weight = 0;
+            labs[left] = Lab(a);
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                if (i == left || nodes[i].Weight == 0) continue;
+                int lo = Math.Min(i, left), hi = Math.Max(i, left);
+                distances[lo, hi] = DeltaE2000(labs[lo], labs[hi]);
+            }
+        }
+        nodes.RemoveAll(n => n.Weight == 0);
     }
 
     public static RgbColor BuildSubdued(RgbColor bg, double minContrast = 4.55)
