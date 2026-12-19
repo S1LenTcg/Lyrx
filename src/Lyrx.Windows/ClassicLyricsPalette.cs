@@ -1,5 +1,6 @@
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Musebase.Core.Palette;
 
 namespace Musebase.Windows;
 
@@ -17,7 +18,7 @@ internal static class ClassicLyricsPalette
 
     public static readonly IReadOnlyList<ClassicThemePreset> ThemePresets =
     [
-        new("dynamic", "跟随专辑封面动态取色（默认）", Color.FromRgb(51, 51, 51), Color.FromRgb(179, 179, 179), IsDynamic: true),
+        new("dynamic", "跟随专辑封面动态取色（默认）", Color.FromRgb(28, 28, 30), Color.FromRgb(164, 164, 165), IsDynamic: true),
         new("spotify-green", "深林暗绿（Spotify 经典绿）", Color.FromRgb(27, 77, 52), Color.FromRgb(154, 198, 175)),
         new("midnight", "极夜纯黑（OLED 深邃黑）", Color.FromRgb(22, 22, 22), Color.FromRgb(158, 158, 158)),
         new("ocean", "深海靛蓝（Midnight Blue）", Color.FromRgb(26, 58, 92), Color.FromRgb(148, 178, 210)),
@@ -42,7 +43,20 @@ internal static class ClassicLyricsPalette
 
     public static (Color Background, Color Subdued) FromCover(BitmapSource? cover)
     {
-        var fallback = (ThemePresets[0].Background, ThemePresets[0].Subdued);
+        var pixels = SamplePixels(cover);
+        if (pixels.Length == 0)
+            return (ThemePresets[0].Background, ThemePresets[0].Subdued);
+
+        var palette = CoverPaletteExtractor.ExtractFromBgra32(pixels);
+        return (
+            Color.FromRgb(palette.Background.R, palette.Background.G, palette.Background.B),
+            Color.FromRgb(palette.Subdued.R, palette.Subdued.G, palette.Subdued.B));
+    }
+
+    /// <summary>保留 f885e4b 基线 18 色相桶算法，作为对照与回退路径。</summary>
+    public static (Color Background, Color Subdued) FromCoverLegacy(BitmapSource? cover)
+    {
+        var fallback = (Color.FromRgb(51, 51, 51), Color.FromRgb(179, 179, 179));
         var pixels = SamplePixels(cover);
         if (pixels.Length == 0) return fallback;
 

@@ -1,0 +1,609 @@
+using MaterialColorUtilities.ColorAppearance;
+using MaterialColorUtilities.Quantize;
+
+namespace Musebase.Core.Palette;
+
+public readonly record struct RgbColor(byte R, byte G, byte B)
+{
+    public string ToHex() => $"#{R:X2}{G:X2}{B:X2}";
+}
+
+public readonly record struct CoverReadingPalette(RgbColor Background, RgbColor Subdued);
+
+/// <summary>
+/// 跨平台（Windows &amp; Android 共用）专辑封面动态取色核心。
+/// 基于 Celebi 量化聚类、CIEDE2000 与同色相阴影合并、黑白/微影调去噪、
+/// 素底高色度主视觉跃迁（排除人物肤色与 1%~2.5% 边角小标）及分色相明暗可读性校准。
+/// 为消除不同缩略图分辨率 / 聚类数造成的边界翻色，对多组 Celebi 聚类数分别取色后取感知色差中位（medoid）结果。
+/// </summary>
+public static class CoverPaletteExtractor
+{
+    public static readonly RgbColor DefaultBackground = new(28, 28, 30);
+    public static readonly RgbColor DefaultSubdued = new(164, 164, 165);
+
+    private sealed class MutableCluster
+    {
+        public double Weight;
+        public double R;
+        public double G;
+        public double B;
+    }
+
+    private readonly record struct LabColor(double L, double A, double B);
+
+    private readonly record struct SwatchNode(
+        RgbColor Color,
+        double Share,
+        double Hue,
+        double Saturation,
+        double Lightness,
+        double HslChroma,
+        double HctChroma);
+
+    /// <summary>
+    /// 从 BGRA32 字节缓冲区（每像素 4 字节：B, G, R, A，建议缩放至最长边 ≤ 64）提取歌词页背景色与待唱行颜色。
+    /// </summary>
+    public static CoverReadingPalette ExtractFromBgra32(ReadOnlySpan<byte> bgraPixels, int maxColors = 20)
+    {
+        if (bgraPixels.Length < 4)
+            return new CoverReadingPalette(DefaultBackground, DefaultSubdued);
+
+        int pixelCount = bgraPixels.Length / 4;
+        var opaquePixels = new List<uint>(pixelCount);
+        var colorAlphaWeights = new Dictionary<uint, double>();
+        double totalVisibleWeight = 0.0;
+        double weightedLightSum = 0.0;
+
+        for (int i = 0; i <= bgraPixels.Length - 4; i += 4)
+        {
+            byte a = bgraPixels[i + 3];
+            if (a == 0) continue;
+            byte r = bgraPixels[i + 2];
+            byte g = bgraPixels[i + 1];
+            byte b = bgraPixels[i];
+            AccumulatePixel(r, g, b, a, opaquePixels, colorAlphaWeights, ref totalVisibleWeight, ref weightedLightSum);
+        }
+
+        return ExtractEnsemble(opaquePixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, maxColors);
+    }
+
+    /// <summary>
+    /// 从 ARGB32 整型数组（每像素 <c>0xAARRGGBB</c>，供 Android <c>Bitmap.GetPixels</c> 直接调用）提取歌词页配色。
+    /// 与 <see cref="ExtractFromBgra32"/> 对相同输入像素返回完全一致的 RGB 色值。
+    /// </summary>
+    public static CoverReadingPalette ExtractFromArgb32(ReadOnlySpan<int> argbPixels, int maxColors = 20)
+    {
+        if (argbPixels.IsEmpty)
+            return new CoverReadingPalette(DefaultBackground, DefaultSubdued);
+
+        var opaquePixels = new List<uint>(argbPixels.Length);
+        var colorAlphaWeights = new Dictionary<uint, double>();
+        double totalVisibleWeight = 0.0;
+        double weightedLightSum = 0.0;
+
+        foreach (int px in argbPixels)
+        {
+            byte a = (byte)((px >> 24) & 0xFF);
+            if (a == 0) continue;
+            byte r = (byte)((px >> 16) & 0xFF);
+            byte g = (byte)((px >> 8) & 0xFF);
+            byte b = (byte)(px & 0xFF);
+            AccumulatePixel(r, g, b, a, opaquePixels, colorAlphaWeights, ref totalVisibleWeight, ref weightedLightSum);
+        }
+
+        return ExtractEnsemble(opaquePixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, maxColors);
+    }
+
+    // 多聚类数集成：K 值以调用方 maxColors 为中心，覆盖 16~32，取与其余结果感知色差总和最小的结果
+    private static readonly int[] EnsembleOffsets = [0, -4, 4, 8, 12];
+
+    private static CoverReadingPalette ExtractEnsemble(
+        List<uint> opaquePixels,
+        Dictionary<uint, double> colorAlphaWeights,
+        double totalVisibleWeight,
+        double weightedLightSum,
+        int maxColors)
+    {
+        int baseK = Math.Clamp(maxColors, 8, 64);
+        var results = new List<CoverReadingPalette>(EnsembleOffsets.Length);
+        foreach (int off in EnsembleOffsets)
+        {
+            int k = Math.Max(4, baseK + off);
+            results.Add(ExtractCore(opaquePixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, k));
+        }
+
+        var labs = results.Select(r => ToLab(r.Background)).ToArray();
+        int bestIdx = 0;
+        double bestSum = double.PositiveInfinity;
+        for (int i = 0; i < results.Count; i++)
+        {
+            double sum = 0.0;
+            for (int j = 0; j < results.Count; j++)
+                if (i != j) sum += DeltaE2000(labs[i], labs[j]);
+            // 严格小于：并列时保留更靠前（以 maxColors 为中心）的结果，保证确定性
+            if (sum < bestSum - 1e-9)
+            {
+                bestSum = sum;
+                bestIdx = i;
+            }
+        }
+        return results[bestIdx];
+    }
+
+    private static void AccumulatePixel(
+        byte r, byte g, byte b, byte a,
+        List<uint> opaquePixels,
+        Dictionary<uint, double> colorAlphaWeights,
+        ref double totalVisibleWeight,
+        ref double weightedLightSum)
+    {
+        double w = a / 255.0;
+        uint argb = 0xFF000000u | ((uint)r << 16) | ((uint)g << 8) | b;
+        opaquePixels.Add(argb);
+        colorAlphaWeights[argb] = colorAlphaWeights.TryGetValue(argb, out var prev) ? prev + w : w;
+        totalVisibleWeight += w;
+
+        var (_, _, l) = ToHsl(r, g, b);
+        weightedLightSum += w * l;
+    }
+
+    private static CoverReadingPalette ExtractCore(
+        List<uint> opaquePixels,
+        Dictionary<uint, double> colorAlphaWeights,
+        double totalVisibleWeight,
+        double weightedLightSum,
+        int maxColors)
+    {
+        var fallback = new CoverReadingPalette(DefaultBackground, DefaultSubdued);
+        if (totalVisibleWeight <= 1e-6 || opaquePixels.Count == 0)
+            return fallback;
+
+        double coverMeanLightness = weightedLightSum / totalVisibleWeight;
+
+        // 1. Celebi 确定性聚类，并将半透明像素权重精确归并至最近质心
+        var rawQuantized = QuantizerCelebi.Quantize(opaquePixels.ToArray(), (uint)Math.Max(4, maxColors));
+        var centroids = rawQuantized.Keys.OrderBy(k => k).ToArray();
+        var nodes = new List<MutableCluster>(centroids.Length);
+        foreach (uint c in centroids)
+        {
+            nodes.Add(new MutableCluster
+            {
+                R = (c >> 16) & 0xFF,
+                G = (c >> 8) & 0xFF,
+                B = c & 0xFF,
+                Weight = 0.0,
+            });
+        }
+
+        foreach (var (argb, alphaWeight) in colorAlphaWeights)
+        {
+            double pr = (argb >> 16) & 0xFF;
+            double pg = (argb >> 8) & 0xFF;
+            double pb = argb & 0xFF;
+            int bestIdx = 0;
+            double bestDist = double.PositiveInfinity;
+            for (int c = 0; c < nodes.Count; c++)
+            {
+                double dr = pr - nodes[c].R;
+                double dg = pg - nodes[c].G;
+                double db = pb - nodes[c].B;
+                double d = dr * dr + dg * dg + db * db;
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    bestIdx = c;
+                }
+            }
+            nodes[bestIdx].Weight += alphaWeight;
+        }
+        nodes.RemoveAll(n => n.Weight <= 1e-9);
+
+        // 2. 第一轮合并：CIEDE2000 <= 8.5 细粒度同色去重
+        bool mergedAny = true;
+        while (mergedAny && nodes.Count > 1)
+        {
+            mergedAny = false;
+            int bestI = -1, bestJ = -1;
+            double bestDe = 8.5;
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                var ci = new RgbColor((byte)Math.Round(nodes[i].R), (byte)Math.Round(nodes[i].G), (byte)Math.Round(nodes[i].B));
+                var labI = ToLab(ci);
+                for (int j = i + 1; j < nodes.Count; j++)
+                {
+                    var cj = new RgbColor((byte)Math.Round(nodes[j].R), (byte)Math.Round(nodes[j].G), (byte)Math.Round(nodes[j].B));
+                    double de = DeltaE2000(labI, ToLab(cj));
+                    if (de <= bestDe)
+                    {
+                        bestDe = de;
+                        bestI = i;
+                        bestJ = j;
+                    }
+                }
+            }
+            if (bestI >= 0)
+            {
+                var a = nodes[bestI];
+                var b = nodes[bestJ];
+                double wSum = a.Weight + b.Weight;
+                a.R = (a.R * a.Weight + b.R * b.Weight) / wSum;
+                a.G = (a.G * a.Weight + b.G * b.Weight) / wSum;
+                a.B = (a.B * a.Weight + b.B * b.Weight) / wSum;
+                a.Weight = wSum;
+                nodes.RemoveAt(bestJ);
+                mergedAny = true;
+            }
+        }
+
+        // 3. 第二轮合并：先以宽松门限 (0.024) 聚合同一色相的明暗阴影面（避免深色背景面被拆碎），随后再做感知彩色门控
+        var preChromatic = new List<SwatchNode>();
+        foreach (var n in nodes.OrderByDescending(x => x.Weight))
+        {
+            var sw = MakeSwatch(n, totalVisibleWeight);
+            if (sw.HslChroma >= 0.024 && sw.Lightness is >= 0.045 and <= 0.955)
+                preChromatic.Add(sw);
+        }
+
+        var consolidated = new List<SwatchNode>();
+        foreach (var sw in preChromatic.OrderByDescending(s => s.Share))
+        {
+            int matchIdx = -1;
+            for (int i = 0; i < consolidated.Count; i++)
+            {
+                var ex = consolidated[i];
+                if (CircularHueDiff(ex.Hue, sw.Hue) <= 18.0
+                    && Math.Abs(ex.Lightness - sw.Lightness) <= 0.28
+                    && Math.Abs(ex.Saturation - sw.Saturation) <= 0.24)
+                {
+                    matchIdx = i;
+                    break;
+                }
+            }
+            if (matchIdx < 0)
+            {
+                consolidated.Add(sw);
+            }
+            else
+            {
+                var ex = consolidated[matchIdx];
+                double totalShare = ex.Share + sw.Share;
+                double wEx = ex.Share * (0.35 + 0.65 * ex.HslChroma);
+                double wSw = sw.Share * (0.35 + 0.65 * sw.HslChroma);
+                double wSum = Math.Max(1e-9, wEx + wSw);
+                double radEx = ex.Hue * Math.PI / 180.0;
+                double radSw = sw.Hue * Math.PI / 180.0;
+                double mergedHue = (Math.Atan2(
+                    wEx * Math.Sin(radEx) + wSw * Math.Sin(radSw),
+                    wEx * Math.Cos(radEx) + wSw * Math.Cos(radSw)) * 180.0 / Math.PI + 360.0) % 360.0;
+                double mergedSat = (ex.Saturation * wEx + sw.Saturation * wSw) / wSum;
+                double mergedLight = (ex.Lightness * ex.Share + sw.Lightness * sw.Share) / totalShare;
+                consolidated[matchIdx] = MakeSwatchFromColor(FromHsl(mergedHue, mergedSat, mergedLight), totalShare);
+            }
+        }
+
+        // 4. 黑白/双色调摄影与微弱阴影过滤：
+        // - 基础彩色门限：HSL Chroma >= 0.056、Sat >= 0.070、CAM16 HCT Chroma >= 5.2
+        // - 极弱色调 (HSL Chroma < 0.085 && HCT Chroma < 11) 必须占据 >= 18% 大面积才视为低饱和主题色，避免黑白封面局部阴影偏色
+        var candidates = consolidated
+            .Where(c => c.HslChroma >= 0.056 && c.Saturation >= 0.070 && c.HctChroma >= 5.2)
+            .Where(c => !(c.HslChroma < 0.085 && c.HctChroma < 11.0 && c.Share < 0.18))
+            .Where(c => !(c.Share < 0.06 && c.HslChroma < 0.14))
+            .ToList();
+
+        double chromaticTotalShare = candidates.Sum(c => c.Share);
+        if (chromaticTotalShare < 0.030)
+            return fallback;
+
+        // 5. 大面积主体氛围选色
+        SwatchNode? dominant = null;
+        double bestDomScore = double.NegativeInfinity;
+        foreach (var c in candidates)
+        {
+            if (c.Share < 0.032) continue;
+            double areaTerm = Math.Pow(c.Share, 0.65) * SmoothStep(0.028, 0.082, c.Share);
+            double normChroma = Math.Min(c.HslChroma, 0.78) / 0.78;
+            double vividTerm = 0.28 + 0.72 * Math.Pow(normChroma, 0.65);
+            double toneTerm = 0.84 + 0.16 * Math.Clamp(1.0 - Math.Abs(c.Lightness - 0.46) / 0.48, 0.0, 1.0);
+            double sc = areaTerm * vividTerm * toneTerm;
+            if (sc > bestDomScore)
+            {
+                bestDomScore = sc;
+                dominant = c;
+            }
+        }
+
+        if (dominant is not { } dom)
+            return fallback;
+
+        // 6. 素底 / 同冷暖色系鲜艳主视觉跃迁：
+        // 当大面积底色偏灰/素淡 (HctChroma < 22) 且存在占比 >= 3.2%、高色度 (HctChroma >= 36, Sat >= 0.48) 的设计焦点色时：
+        // - 优先选择与主导底色同色系 (色相差 <= 45°) 且明暗沉稳 (L ∈ [0.17, 0.55]) 的鲜艳色块
+        //   （如 How Sweet：保留冷藏青底色对应的翠绿外套蓝绿调，同时避开顶栏亮红文字）；
+        // - 否则仅在不存在另一组异色相 (> 45°, Share >= 3.2%, HctChroma >= 24) 竞争鲜艳色时才允许跨色相跃迁。
+        SwatchNode winner = dom;
+        if (dom.HctChroma < 22.0)
+        {
+            var focalPool = candidates
+                .Where(c => c.Share >= 0.032 && c.HctChroma >= 36.0 && c.Saturation >= 0.48 && c.HctChroma >= dom.HctChroma * 1.75)
+                .OrderByDescending(c => Math.Pow(c.Share, 0.25) * c.HctChroma)
+                .ToList();
+
+            var sameHueFocal = focalPool
+                .FirstOrDefault(c => CircularHueDiff(dom.Hue, c.Hue) <= 45.0 && c.Lightness is >= 0.17 and <= 0.55);
+
+            if (sameHueFocal.Share > 0)
+            {
+                winner = sameHueFocal;
+            }
+            else if (focalPool.Count > 0)
+            {
+                var focal = focalPool[0];
+                bool hasCompetingVividHue = candidates.Any(o =>
+                    CircularHueDiff(o.Hue, focal.Hue) > 45.0
+                    && o.Share >= 0.032
+                    && o.HctChroma >= 24.0);
+
+                if (!hasCompetingVividHue)
+                    winner = focal;
+            }
+        }
+
+        // 7. 分色相感知明度、饱和度与可读性映射（v2 校准：沉稳耐看、无刺眼荧光，黄/金保持通透不发暗绿）
+        const double satScale = 1.10;
+        double targetSat = winner.Saturation < 0.20
+            ? Math.Clamp((0.04 + winner.Saturation * 1.08) * satScale, 0.08, 0.30)
+            : Math.Clamp((winner.Saturation * 1.05 + 0.05) * satScale, 0.24, 0.86);
+
+        if (winner.Hue is >= 62.0 and <= 155.0)
+            targetSat = Math.Min(targetSat, 0.80);
+
+        bool isYellowGold = winner.Hue is >= 32.0 and <= 56.0 && winner.Saturation >= 0.55;
+        const double minLum = 0.044;
+        double maxLum = isYellowGold ? 0.192 : 0.160;
+        double minWc = isYellowGold ? 4.50 : 5.00;
+
+        if (!isYellowGold && winner.Hue is >= 180.0 and <= 225.0 && winner.Saturation >= 0.18)
+        {
+            double tCyan = SmoothStep(0.16, 0.25, winner.Saturation);
+            maxLum = Math.Max(minLum + 0.02, maxLum - 0.044 * tCyan);
+        }
+
+        double effLight = 0.70 * winner.Lightness + 0.30 * coverMeanLightness;
+        double normPos = Math.Clamp(0.12 + 0.95 * effLight + 0.10 * winner.HslChroma, 0.0, 1.0);
+        if (winner.Hue is >= 32.0 and <= 56.0 && winner.Saturation >= 0.60)
+            normPos = Math.Clamp(normPos + 0.16, 0.0, 1.0);
+
+        double targetLum = Math.Clamp(minLum + (maxLum - minLum) * normPos, minLum, maxLum);
+
+        byte maxAllowedChannel = 235;
+        if (winner.Lightness < 0.36)
+        {
+            if (winner.Hue < 16.0 || winner.Hue > 335.0)
+                maxAllowedChannel = 160;
+            else if (winner.Hue is >= 215.0 and <= 265.0)
+                maxAllowedChannel = 176;
+        }
+
+        double lo = 0.02, hi = 0.80;
+        for (int i = 0; i < 14; i++)
+        {
+            double mid = 0.5 * (lo + hi);
+            var probe = FromHsl(winner.Hue, targetSat, mid);
+            byte maxCh = Math.Max(probe.R, Math.Max(probe.G, probe.B));
+            if (RelativeLuminance(probe) < targetLum && maxCh <= maxAllowedChannel)
+                lo = mid;
+            else
+                hi = mid;
+        }
+
+        var bg = FromHsl(winner.Hue, targetSat, lo);
+        while (WhiteContrast(bg) < minWc && lo > 0.04)
+        {
+            lo -= 0.005;
+            bg = FromHsl(winner.Hue, targetSat, lo);
+        }
+
+        double minSubContrast = WhiteContrast(bg) >= 5.5 ? 4.55 : Math.Max(3.80, WhiteContrast(bg) * 0.80);
+        var subdued = BuildSubdued(bg, minSubContrast);
+        return new CoverReadingPalette(bg, subdued);
+    }
+
+    public static RgbColor BuildSubdued(RgbColor bg, double minContrast = 4.55)
+    {
+        double bgLum = RelativeLuminance(bg);
+        double minSubduedLum = (bgLum + 0.05) * minContrast - 0.05;
+        double tint = 0.60;
+        var white = new RgbColor(255, 255, 255);
+        var subdued = BlendColor(bg, white, tint);
+        while (tint < 0.96 && RelativeLuminance(subdued) < minSubduedLum)
+        {
+            tint += 0.01;
+            subdued = BlendColor(bg, white, tint);
+        }
+        return subdued;
+    }
+
+    public static double RelativeLuminance(RgbColor c)
+    {
+        static double Linearize(byte ch)
+        {
+            double v = ch / 255.0;
+            return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Linearize(c.R) + 0.7152 * Linearize(c.G) + 0.0722 * Linearize(c.B);
+    }
+
+    public static double WhiteContrast(RgbColor bg) =>
+        1.05 / (RelativeLuminance(bg) + 0.05);
+
+    public static double PairContrast(RgbColor fg, RgbColor bg)
+    {
+        double l1 = RelativeLuminance(fg);
+        double l2 = RelativeLuminance(bg);
+        var (hi, lo) = l1 >= l2 ? (l1, l2) : (l2, l1);
+        return (hi + 0.05) / (lo + 0.05);
+    }
+
+    public static RgbColor BlendColor(RgbColor from, RgbColor to, double amount)
+    {
+        double t = Math.Clamp(amount, 0.0, 1.0);
+        return new RgbColor(
+            (byte)Math.Round(from.R + (to.R - from.R) * t),
+            (byte)Math.Round(from.G + (to.G - from.G) * t),
+            (byte)Math.Round(from.B + (to.B - from.B) * t));
+    }
+
+    private static SwatchNode MakeSwatch(MutableCluster n, double totalWeight)
+    {
+        var color = new RgbColor(
+            (byte)Math.Clamp(Math.Round(n.R), 0, 255),
+            (byte)Math.Clamp(Math.Round(n.G), 0, 255),
+            (byte)Math.Clamp(Math.Round(n.B), 0, 255));
+        return MakeSwatchFromColor(color, n.Weight / totalWeight);
+    }
+
+    private static SwatchNode MakeSwatchFromColor(RgbColor color, double share)
+    {
+        var (h, s, l) = ToHsl(color.R, color.G, color.B);
+        double hslChroma = (1.0 - Math.Abs(2.0 * l - 1.0)) * s;
+        uint argb = 0xFF000000u | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
+        var hct = Hct.FromInt(argb);
+        return new SwatchNode(color, share, h, s, l, hslChroma, hct.Chroma);
+    }
+
+    private static LabColor ToLab(RgbColor c)
+    {
+        static double Lin(byte ch)
+        {
+            double v = ch / 255.0;
+            return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        }
+
+        double r = Lin(c.R), g = Lin(c.G), b = Lin(c.B);
+        double x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047;
+        double y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b) / 1.00000;
+        double z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883;
+
+        static double F(double t) => t > 0.008856451679 ? Math.Cbrt(t) : 7.787037037 * t + 16.0 / 116.0;
+        double fx = F(x), fy = F(y), fz = F(z);
+        return new LabColor(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+    }
+
+    private static double DeltaE2000(LabColor lab1, LabColor lab2)
+    {
+        const double deg2Rad = Math.PI / 180.0;
+        const double rad2Deg = 180.0 / Math.PI;
+
+        double l1 = lab1.L, a1 = lab1.A, b1 = lab1.B;
+        double l2 = lab2.L, a2 = lab2.A, b2 = lab2.B;
+
+        double c1 = Math.Sqrt(a1 * a1 + b1 * b1);
+        double c2 = Math.Sqrt(a2 * a2 + b2 * b2);
+        double cBar = 0.5 * (c1 + c2);
+        double cBar7 = Math.Pow(cBar, 7.0);
+        double g = 0.5 * (1.0 - Math.Sqrt(cBar7 / (cBar7 + 6103515625.0)));
+
+        double a1p = (1.0 + g) * a1;
+        double a2p = (1.0 + g) * a2;
+        double c1p = Math.Sqrt(a1p * a1p + b1 * b1);
+        double c2p = Math.Sqrt(a2p * a2p + b2 * b2);
+
+        static double HueAngle(double ap, double b)
+        {
+            if (ap == 0.0 && b == 0.0) return 0.0;
+            double h = Math.Atan2(b, ap) * rad2Deg;
+            return h < 0.0 ? h + 360.0 : h;
+        }
+
+        double h1p = HueAngle(a1p, b1);
+        double h2p = HueAngle(a2p, b2);
+
+        double dLp = l2 - l1;
+        double dCp = c2p - c1p;
+
+        double dhp;
+        if (c1p * c2p == 0.0) dhp = 0.0;
+        else if (Math.Abs(h2p - h1p) <= 180.0) dhp = h2p - h1p;
+        else if (h2p - h1p > 180.0) dhp = h2p - h1p - 360.0;
+        else dhp = h2p - h1p + 360.0;
+
+        double dHp = 2.0 * Math.Sqrt(c1p * c2p) * Math.Sin(0.5 * dhp * deg2Rad);
+
+        double lBarP = 0.5 * (l1 + l2);
+        double cBarP = 0.5 * (c1p + c2p);
+
+        double hBarP;
+        if (c1p * c2p == 0.0) hBarP = h1p + h2p;
+        else if (Math.Abs(h1p - h2p) <= 180.0) hBarP = 0.5 * (h1p + h2p);
+        else if (h1p + h2p < 360.0) hBarP = 0.5 * (h1p + h2p + 360.0);
+        else hBarP = 0.5 * (h1p + h2p - 360.0);
+
+        double t = 1.0
+            - 0.17 * Math.Cos((hBarP - 30.0) * deg2Rad)
+            + 0.24 * Math.Cos((2.0 * hBarP) * deg2Rad)
+            + 0.32 * Math.Cos((3.0 * hBarP + 6.0) * deg2Rad)
+            - 0.20 * Math.Cos((4.0 * hBarP - 63.0) * deg2Rad);
+
+        double dTheta = 30.0 * Math.Exp(-Math.Pow((hBarP - 275.0) / 25.0, 2.0));
+        double cBarP7 = Math.Pow(cBarP, 7.0);
+        double rC = 2.0 * Math.Sqrt(cBarP7 / (cBarP7 + 6103515625.0));
+
+        double lTerm = lBarP - 50.0;
+        double sL = 1.0 + (0.015 * lTerm * lTerm) / Math.Sqrt(20.0 + lTerm * lTerm);
+        double sC = 1.0 + 0.045 * cBarP;
+        double sH = 1.0 + 0.015 * cBarP * t;
+        double rT = -Math.Sin(2.0 * dTheta * deg2Rad) * rC;
+
+        double kl = dLp / sL;
+        double kc = dCp / sC;
+        double kh = dHp / sH;
+        return Math.Sqrt(kl * kl + kc * kc + kh * kh + rT * kc * kh);
+    }
+
+    private static double CircularHueDiff(double h1, double h2)
+    {
+        double d = Math.Abs(h1 - h2) % 360.0;
+        return d > 180.0 ? 360.0 - d : d;
+    }
+
+    private static double SmoothStep(double edge0, double edge1, double x)
+    {
+        double t = Math.Clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    public static (double Hue, double Saturation, double Lightness) ToHsl(byte r, byte g, byte b)
+    {
+        double red = r / 255.0, green = g / 255.0, blue = b / 255.0;
+        double max = Math.Max(red, Math.Max(green, blue));
+        double min = Math.Min(red, Math.Min(green, blue));
+        double l = 0.5 * (max + min);
+        double d = max - min;
+        if (d == 0.0) return (0.0, 0.0, l);
+        double h = max == red ? (green - blue) / d
+            : max == green ? (blue - red) / d + 2.0
+            : (red - green) / d + 4.0;
+        return ((h * 60.0 + 360.0) % 360.0, d / (1.0 - Math.Abs(2.0 * l - 1.0)), l);
+    }
+
+    public static RgbColor FromHsl(double hue, double saturation, double lightness)
+    {
+        double chroma = (1.0 - Math.Abs(2.0 * lightness - 1.0)) * saturation;
+        double section = ((hue % 360.0) + 360.0) % 360.0 / 60.0;
+        double mid = chroma * (1.0 - Math.Abs(section % 2.0 - 1.0));
+        var (r, g, b) = (int)section switch
+        {
+            0 => (chroma, mid, 0.0),
+            1 => (mid, chroma, 0.0),
+            2 => (0.0, chroma, mid),
+            3 => (0.0, mid, chroma),
+            4 => (mid, 0.0, chroma),
+            _ => (chroma, 0.0, mid),
+        };
+        double offset = lightness - 0.5 * chroma;
+        return new RgbColor(
+            (byte)Math.Clamp(Math.Round((r + offset) * 255.0), 0, 255),
+            (byte)Math.Clamp(Math.Round((g + offset) * 255.0), 0, 255),
+            (byte)Math.Clamp(Math.Round((b + offset) * 255.0), 0, 255));
+    }
+}

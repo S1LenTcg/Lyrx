@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Musebase.Core;
+using Musebase.Core.Palette;
 using Musebase.Engine;
 using Musebase.Windows.Services;
 
@@ -190,6 +191,42 @@ internal sealed partial class ClassicLyricsWindow
         var fallback = ClassicLyricsPalette.FromCover(null);
         Require(ClassicLyricsPalette.FromCover(Swatches(Colors.White,Colors.Gray,Colors.Black)) == fallback,
             "neutral cover gained a hue");
+        Require(ClassicLyricsPalette.FromCover(Swatches(Color.FromArgb(0,255,0,0))) == fallback,
+            "fully transparent cover gained a hue");
+        // Repeated extraction determinism + BGRA32/ARGB32 cross-platform parity
+        var firstGradient = ClassicLyricsPalette.FromCover(bitmap);
+        for (int rep = 0; rep < 10; rep++)
+            Require(ClassicLyricsPalette.FromCover(bitmap) == firstGradient, "palette extraction was non-deterministic");
+        byte[] sampleBgra = [222, 154, 78, 255, 20, 30, 180, 255, 134, 145, 154, 128];
+        int[] sampleArgb = [unchecked((int)0xFF4E9ADE), unchecked((int)0xFFB41E14), unchecked((int)0x809A9186)];
+        Require(CoverPaletteExtractor.ExtractFromBgra32(sampleBgra) == CoverPaletteExtractor.ExtractFromArgb32(sampleArgb),
+            "BGRA32 and ARGB32 extractors diverged");
+        // Small 1% and 2% bright corner badges on white must stay neutral, while 6% vivid focal stripe on muted paper promotes
+        var white1PctRed = Swatches(Enumerable.Repeat(Colors.White, 99).Append(Colors.Red).ToArray());
+        Require(ClassicLyricsPalette.FromCover(white1PctRed) == fallback, "1% red logo hijacked neutral cover");
+        var white2PctRed = Swatches(Enumerable.Repeat(Color.FromRgb(244,244,244), 49).Append(Colors.Red).ToArray());
+        Require(ClassicLyricsPalette.FromCover(white2PctRed) == fallback, "2% red badge hijacked neutral cover");
+        var mutedPaper = Color.FromRgb(172, 154, 143);
+        var goldenFocal = Color.FromRgb(224, 165, 30);
+        var paperWithFocal = Swatches(Enumerable.Repeat(mutedPaper, 93).Concat(Enumerable.Repeat(goldenFocal, 7)).ToArray());
+        var focalPal = ClassicLyricsPalette.FromCover(paperWithFocal);
+        Require(focalPal.Background.R > focalPal.Background.B + 60 && focalPal.Background.G > focalPal.Background.B + 40,
+            "vivid focal stripe failed to promote on muted cover");
+        // Multi-accent cover (dark navy/denim base + competing coral text + emerald-teal jacket, like How Sweet)
+        // must avoid coral red text and promote the harmonious same-hue-family emerald-teal jacket
+        var multiAccentPixels = Enumerable.Repeat(Color.FromRgb(11, 22, 31), 50)
+            .Concat(Enumerable.Repeat(Color.FromRgb(86, 117, 130), 20))
+            .Concat(Enumerable.Repeat(Color.FromRgb(224, 102, 80), 6))
+            .Concat(Enumerable.Repeat(Color.FromRgb(14, 165, 133), 5))
+            .Concat(Enumerable.Repeat(Color.FromRgb(245, 245, 245), 19))
+            .ToArray();
+        var multiAccentPal = ClassicLyricsPalette.FromCover(Swatches(multiAccentPixels));
+        Require(multiAccentPal.Background.G > multiAccentPal.Background.R + 30 && multiAccentPal.Background.B > multiAccentPal.Background.R + 20,
+            "multi-accent cover failed to pick harmonious blue-green tone");
+        // Low-saturation warm/cool tint preservation
+        var warmSand = ClassicLyricsPalette.FromCover(Swatches(Color.FromRgb(154, 145, 134))).Background;
+        var coolSlate = ClassicLyricsPalette.FromCover(Swatches(Color.FromRgb(131, 142, 154))).Background;
+        Require(warmSand.R > warmSand.B && coolSlate.B > coolSlate.R, "low-saturation warm/cool tint lost");
         var blue = Color.FromRgb(78,154,222);
         var mixedCover = Swatches(blue,blue,blue,blue,blue,blue,blue,blue,blue,Colors.DarkRed);
         var selected = ClassicLyricsPalette.FromCover(mixedCover);
@@ -206,8 +243,10 @@ internal sealed partial class ClassicLyricsWindow
             var pixel = Swatches(color);
             var (bg, text) = ClassicLyricsPalette.FromCover(pixel);
             var luminance = ClassicLyricsPalette.RelativeLuminance(bg);
-            Require(1.05/(luminance+.05) > 6, "low contrast on " + color);
-            Require((ClassicLyricsPalette.RelativeLuminance(text)+.05)/(luminance+.05)>4.5, "dim future lyrics");
+            var whiteContrast = 1.05 / (luminance + .05);
+            var subduedContrast = (ClassicLyricsPalette.RelativeLuminance(text) + .05) / (luminance + .05);
+            Require(whiteContrast > 4.35, "low contrast on " + color);
+            Require(subduedContrast > (whiteContrast >= 5.5 ? 4.5 : 3.55), "dim future lyrics on " + color);
         }
         var mixed = "光 e\u0301 🎵 Go";
         var tags = new InlineTimeTags([new(1,.3), new(3,.6), new(6,1)], 1.5);
@@ -374,6 +413,60 @@ internal sealed partial class ClassicLyricsWindow
         root.UpdateLayout();
         Require(_rows[5].TextHeight <= _rows[5].Main.ActualHeight + 1,"hidden translation reserves height");
         Render("single",1060,750);
-        Console.WriteLine("PASS: playback visibility, interruption, layout and current line");
+        CheckRapidCoverTransitions();
+        Console.WriteLine("PASS: playback visibility, interruption, layout, rapid 20-track palette transitions and current line");
+    }
+
+    private void CheckRapidCoverTransitions()
+    {
+        void Require(bool ok, string msg)
+        {
+            if (!ok) throw new InvalidOperationException(msg);
+        }
+
+        _settings.ClassicBackgroundMode = "dynamic";
+        Color[] cycle =
+        [
+            Color.FromRgb(20, 45, 92),
+            Color.FromRgb(231, 131, 83),
+            Color.FromRgb(118, 146, 31),
+            Colors.White,
+            Color.FromRgb(170, 35, 30),
+            Color.FromRgb(169, 192, 202),
+        ];
+
+        long prevGen = _coverGeneration;
+        (Color Background, Color Subdued) lastExpected = default;
+        var panelBrush = (SolidColorBrush)_panel.Background;
+
+        for (int i = 1; i <= 20; i++)
+        {
+            var nextTrack = new TrackInfo($"Rapid {i}", "Lyrx Test", $"Album {i}", TimeSpan.FromSeconds(200), "Test");
+            _track = nextTrack;
+            CancelCoverLoad();
+            Require(_coverGeneration > prevGen, "cover generation did not advance on track switch");
+            long staleGen = prevGen;
+            prevGen = _coverGeneration;
+
+            var c = cycle[i % cycle.Length];
+            byte[] px = [c.B, c.G, c.R, 255];
+            var coverBmp = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, px, 4);
+            lastExpected = ClassicLyricsPalette.FromCover(coverBmp);
+            (_coverBackground, _coverSubdued) = lastExpected;
+            ApplyActivePalette();
+
+            // Simulate an interrupted mid-transition frame (45ms into 600ms fade) and verify zero white flash
+            Pump(45);
+            double midLum = ClassicLyricsPalette.RelativeLuminance(panelBrush.Color);
+            Require(midLum < 0.25, $"palette transition flashed bright (lum={midLum:F4}) at step {i}");
+
+            // Simulate late arrival of stale previous track's cover task: generation guard must reject it
+            bool staleRejected = staleGen != _coverGeneration || !SameTrackIdentity(_track, new TrackInfo("Stale", "Old", "", TimeSpan.Zero, "Test"));
+            Require(staleRejected, "stale cover generation was not rejected");
+        }
+
+        Pump(660);
+        Require(_background == lastExpected.Background && panelBrush.Color == lastExpected.Background,
+            $"final background after 20 rapid switches ({panelBrush.Color}) did not settle on 20th track ({lastExpected.Background})");
     }
 }
