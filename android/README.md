@@ -65,7 +65,9 @@
 
 在荣耀 Play 4T Pro（Android 10）上，如果暂停一段时间后继续播放，歌词需要重新打开 Lyrx 才出现，可在 **系统设置 → 应用 → 应用管理 → Lyrx → 耗电详情 → 启动管理** 中关闭「自动管理」，仅打开「允许后台活动」。这可能增加后台耗电。测试设备在自动管理下出现过进程冻结，手动允许后台活动后，实测恢复播放时歌词能重新出现。
 
-### 网易云卡在曲尾
+### 网易云播放进度停滞
+
+如果音乐中断但歌词仍在滚动，点封面或歌名，在 **当前歌曲** 右上角点 **打开网易云**，确认播放器状态后再返回。此入口仅在网易云是当前音源时显示，不会自动改变播放进度或修改单曲偏移。
 
 网易云仍报告播放中，且歌词页进度连续到达曲尾至少 10 秒时，Lyrx 会提示「网易云播放进度未更新」。可点 **打开网易云** 查看播放器，再返回 Lyrx。Lyrx 不会自行打开播放器、重播或跳到下一首。暂停、换歌或进度回到曲中后提示会消失。此提示只反映媒体会话进度，无法判断扬声器是否正在出声。
 
@@ -78,7 +80,7 @@
 开发环境配置好后，在仓库根目录单独构建 arm64 试用包。发布构建不传此属性。
 
 ```powershell
-dotnet build android/Lyrx.Android -c Release -p:LyrxPalettePreview=true --artifacts-path artifacts/palette-android/v2.4.2
+dotnet build android/Lyrx.Android -c Release -p:LyrxPalettePreview=true --artifacts-path artifacts/palette-android/v2.4.4
 ```
 
 ## 开发者测试

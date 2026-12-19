@@ -330,6 +330,24 @@ internal static partial class SettingsSheetDialog
     // ════════════════════════════════════════════════════════════════
     // L0：独立「当前歌曲」Bottom Sheet（主界面与设置页均可直达）
     // ════════════════════════════════════════════════════════════════
+    private const string NetEasePackage = "com.netease.cloudmusic";
+
+    internal static void OpenNetEase(Activity activity)
+    {
+        if (LyrxApp.Instance.NowPlaying.CurrentTrack?.SourceAppId != NetEasePackage) return;
+        try
+        {
+            using var launch = activity.PackageManager?.GetLaunchIntentForPackage(NetEasePackage);
+            if (launch is not null)
+            {
+                activity.StartActivity(launch);
+                return;
+            }
+        }
+        catch (Exception ex) { AndroidLog.Write($"[media] 无法打开网易云: {ex.Message}"); }
+        Toast.MakeText(activity, "请从桌面打开网易云音乐", ToastLength.Short)?.Show();
+    }
+
     public static void ShowCurrentTrack(Activity activity, Action onAppearanceOrLayoutChanged)
     {
         if (activity.IsFinishing || activity.IsDestroyed) return;
@@ -374,6 +392,22 @@ internal static partial class SettingsSheetDialog
         sheetTitle.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 16f);
         UiHelpers.SetFontWeight(sheetTitle, UiHelpers.FontWeightBold);
         headerRow.AddView(sheetTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+
+        // The player can stop feeding audio without changing its reported playback state.
+        // Keep manual recovery available even before the projected end of the track.
+        if (app.NowPlaying.CurrentTrack?.SourceAppId == NetEasePackage)
+        {
+            var openPlayer = CreateDarkButton(activity, "打开网易云", AccentGreen, () =>
+            {
+                dialog.Dismiss();
+                OpenNetEase(activity);
+            }, fontWeight: UiHelpers.FontWeightSemiBold, radiusDp: 16);
+            headerRow.AddView(openPlayer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WrapContent, UiHelpers.Dp(activity, 32))
+            {
+                RightMargin = UiHelpers.Dp(activity, 10),
+            });
+        }
 
         var closeBtn = UiHelpers.IconButton(activity, ClassicIconKind.Close, TextMuted, () => dialog.Dismiss(), sizeDp: 32, iconFraction: 0.48f, circleBackground: BgElevated);
         headerRow.AddView(closeBtn, new LinearLayout.LayoutParams(UiHelpers.Dp(activity, 32), UiHelpers.Dp(activity, 32)));

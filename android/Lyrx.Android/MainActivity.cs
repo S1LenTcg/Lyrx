@@ -3109,18 +3109,7 @@ public sealed class MainActivity : Activity
             OpenNotificationListenerSettings();
             return;
         }
-        if (!App.NowPlaying.WaitingAtEnd) return;
-        try
-        {
-            using var launch = PackageManager?.GetLaunchIntentForPackage("com.netease.cloudmusic");
-            if (launch is not null)
-            {
-                StartActivity(launch);
-                return;
-            }
-        }
-        catch (Exception ex) { AndroidLog.Write($"[media] 无法打开网易云: {ex.Message}"); }
-        Toast.MakeText(this, "请从桌面打开网易云音乐", ToastLength.Short)?.Show();
+        if (App.NowPlaying.WaitingAtEnd) SettingsSheetDialog.OpenNetEase(this);
     }
 
     private void ToggleTranslationDisplay()

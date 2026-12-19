@@ -19,7 +19,7 @@
   <PropertyGroup Condition="'$(LyrxPalettePreview)' == 'true'">
     <ApplicationId>app.lyrx.palette</ApplicationId>
     <ApplicationTitle>Lyrx Palette</ApplicationTitle>
-    <ApplicationDisplayVersion>1.1.0-palette.2.4.2</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>1.1.0-palette.2.4.4</ApplicationDisplayVersion>
     <DefineConstants>$(DefineConstants);LYRX_PALETTE_PREVIEW</DefineConstants>
   </PropertyGroup>
 
