@@ -74,10 +74,12 @@
 开发环境配置好后，在仓库根目录单独构建 arm64 试用包。发布构建不传此属性。
 
 ```powershell
-dotnet build android/Lyrx.Android -c Release -p:LyrxPalettePreview=true --artifacts-path artifacts/palette-android/v2.4
+dotnet build android/Lyrx.Android -c Release -p:LyrxPalettePreview=true --artifacts-path artifacts/palette-android/v2.4.1
 ```
 
 ## 开发者测试
+
+[封面取色真机回归](tests/PaletteDevice/README.md) 可在独立测试包中检查 Android 位图解码、预览采样、分享配色和歌词对比度，并与 Windows 的同批样本逐张比较。
 
 在仓库根目录执行 `dotnet run --project android/tests/StatusBarLyrics`，可用 .NET 10 SDK 检查时间轴插值、拖动进度、字符边界、译文回退、滚动范围、设置迁移、智能吸附降级及恢复。测试包含 K70 Ultra 布局样本和 2,000 组模拟页面变化。实际字体排版、动画流畅度和触摸穿透需要在 Android 设备上验证。
 

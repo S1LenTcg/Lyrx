@@ -23,6 +23,28 @@ internal static class ReadingPaletteTests
         Require(actual == expected && actual != fallback, "Android worker differs from the Windows pixel path");
         real.SetPixels([]);
         Require(await real.ResolveAsync() == fallback, "Stale palette after clearing artwork");
+        int samples = 0;
+        real.SetArtwork(ct =>
+        {
+            ct.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref samples);
+            return pixels;
+        });
+        Require(samples == 0, "Inactive preview sampled artwork");
+        Require(await real.ResolveAsync() == expected && await real.ResolveAsync() == expected && samples == 1,
+            "Preview must sample once and cache the palette");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        real.SetArtwork(ct =>
+        {
+            started.SetResult();
+            if (!ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+            ct.ThrowIfCancellationRequested();
+            return pixels;
+        });
+        var sampling = real.ResolveAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        real.SetArtwork(null);
+        Require(await sampling == null && await real.ResolveAsync() == fallback, "Stale artwork during sampling");
 
         var jobs = new List<(TaskCompletionSource<CoverReadingPalette> Source, CancellationToken Token)>();
         var preview = new ReadingPalettePreview((_, token) =>

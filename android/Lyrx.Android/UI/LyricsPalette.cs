@@ -159,6 +159,67 @@ internal static class LyricsPalette
         return pixels;
     }
 
+    // A single bilinear resize can skip thin details on large covers. Average the
+    // source area of each preview pixel, keeping the original share path intact.
+    public static int[] SampleReadingPixels(Bitmap cover, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (cover.IsRecycled) return [];
+        int w = cover.Width, h = cover.Height;
+        var side = Math.Max(w, h);
+        if (side <= 64) return SamplePixels(cover);
+        using var limited = side > 1024
+            ? Bitmap.CreateScaledBitmap(cover, Math.Max(1, (int)Math.Round(w * 1024d / side)),
+                Math.Max(1, (int)Math.Round(h * 1024d / side)), true)
+            : null;
+        var source = limited ?? cover;
+        using var software = source.GetConfig() == Bitmap.Config.Hardware
+            ? source.Copy(Bitmap.Config.Argb8888!, false) : null;
+        var bitmap = software ?? source;
+        w = bitmap.Width;
+        h = bitmap.Height;
+        var input = new int[w * h];
+        bitmap.GetPixels(input, 0, w, 0, 0, w, h);
+        return AreaSample(input, w, h, ct);
+    }
+
+    private static int[] AreaSample(int[] input, int w, int h, CancellationToken ct)
+    {
+        var scale = 64d / Math.Max(w, h);
+        int tw = Math.Max(1, (int)Math.Round(w * scale)), th = Math.Max(1, (int)Math.Round(h * scale));
+        var output = new int[tw * th];
+        // Integer grid: each input pixel spans tw x th units, each output spans w x h.
+        for (int y = 0; y < th; y++)
+        {
+            ct.ThrowIfCancellationRequested();
+            int top = y * h, bottom = top + h;
+            for (int x = 0; x < tw; x++)
+            {
+                int left = x * w, right = left + w;
+                long a = 0, r = 0, g = 0, b = 0;
+                for (int sy = top / th; sy * th < bottom; sy++)
+                {
+                    int dy = Math.Min(bottom, (sy + 1) * th) - Math.Max(top, sy * th);
+                    for (int sx = left / tw; sx * tw < right; sx++)
+                    {
+                        int dx = Math.Min(right, (sx + 1) * tw) - Math.Max(left, sx * tw);
+                        int pixel = input[sy * w + sx];
+                        int weight = dx * dy * (pixel >>> 24);
+                        a += weight;
+                        r += weight * ((pixel >> 16) & 255);
+                        g += weight * ((pixel >> 8) & 255);
+                        b += weight * (pixel & 255);
+                    }
+                }
+                if (a == 0) continue;
+                int area = w * h;
+                output[y * tw + x] = (int)((a + area / 2) / area) << 24
+                    | (int)((r + a / 2) / a) << 16 | (int)((g + a / 2) / a) << 8 | (int)((b + a / 2) / a);
+            }
+        }
+        return output;
+    }
+
     public static (Color Background, Color Subdued) FromCover(Bitmap? cover) => FromPixels(SamplePixels(cover));
 
     public static (Color Background, Color Subdued) FromPixels(int[] pixels)

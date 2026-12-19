@@ -2,27 +2,30 @@ using Musebase.Core.Palette;
 
 namespace Musebase.Android.Services;
 
-// Accessed on the activity thread. Only the small pixel snapshot crosses to the worker.
+// Request ownership stays on the activity thread. Sample the captured artwork on demand.
 internal sealed class ReadingPalettePreview
 {
     internal const string Mode = "dynamic-v24";
     internal static bool IsSelected(string? mode) => string.Equals(mode, Mode, StringComparison.OrdinalIgnoreCase);
 
-    private readonly Func<int[], CancellationToken, Task<CoverReadingPalette>> _extract;
-    private int[] _pixels = [];
+    internal delegate Task<CoverReadingPalette> Extract(Func<CancellationToken, int[]> sample, CancellationToken ct);
+    private readonly Extract _extract;
+    private Func<CancellationToken, int[]>? _sample;
     private CoverReadingPalette? _cached;
     private CancellationTokenSource? _pending;
 
-    public ReadingPalettePreview() : this((pixels, ct) => Task.Run(
-        () => CoverPaletteExtractor.ExtractFromArgb32(pixels, cancellationToken: ct), ct)) { }
+    public ReadingPalettePreview() : this((sample, ct) => Task.Run(
+        () => CoverPaletteExtractor.ExtractFromArgb32(sample(ct), cancellationToken: ct), ct)) { }
 
-    internal ReadingPalettePreview(Func<int[], CancellationToken, Task<CoverReadingPalette>> extract) =>
+    internal ReadingPalettePreview(Extract extract) =>
         _extract = extract;
 
-    public void SetPixels(int[] pixels)
+    public void SetPixels(int[] pixels) => SetArtwork(pixels.Length == 0 ? null : _ => pixels);
+
+    public void SetArtwork(Func<CancellationToken, int[]>? sample)
     {
         Cancel();
-        _pixels = pixels;
+        _sample = sample;
         _cached = null;
     }
 
@@ -36,7 +39,7 @@ internal sealed class ReadingPalettePreview
     // A null result means another request now owns the UI update.
     public async Task<CoverReadingPalette?> ResolveAsync()
     {
-        if (_pixels.Length == 0)
+        if (_sample is not { } sample)
             return new(CoverPaletteExtractor.DefaultBackground, CoverPaletteExtractor.DefaultSubdued);
         if (_cached.HasValue) return _cached;
         if (_pending != null) return null;
@@ -44,7 +47,7 @@ internal sealed class ReadingPalettePreview
         _pending = request;
         try
         {
-            var result = await _extract(_pixels, request.Token);
+            var result = await _extract(sample, request.Token);
             if (request != _pending) return null;
             return _cached = result;
         }

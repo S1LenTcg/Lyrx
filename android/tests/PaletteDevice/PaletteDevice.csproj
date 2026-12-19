@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationId>app.lyrx.palettetest</ApplicationId>
+    <ApplicationTitle>Lyrx Palette Device Checks</ApplicationTitle>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <UseDefaultPublishRuntimeIdentifier>false</UseDefaultPublishRuntimeIdentifier>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Lyrx.Core/Lyrx.Core.csproj" />
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3.android" Version="2.1.14" />
+    <Compile Include="../../Lyrx.Android/Services/ReadingPalettePreview.cs" Link="ReadingPalettePreview.cs" />
+    <Compile Include="../../Lyrx.Android/UI/LyricsPalette.cs" Link="LyricsPalette.cs" />
+    <AndroidAsset Include="../../../tests/PaletteChecks/synthetic/*.png">
+      <LogicalName>checks/%(Filename)%(Extension)</LogicalName>
+    </AndroidAsset>
+    <AndroidAsset Condition="'$(PaletteSampleDirectory)' != ''" Include="$(PaletteSampleDirectory)/*.jpg">
+      <LogicalName>checks/%(Filename)%(Extension)</LogicalName>
+    </AndroidAsset>
+  </ItemGroup>
+</Project>

@@ -2824,7 +2824,7 @@ public sealed class MainActivity : Activity
             _coverView.SetImageBitmap(null);
             _coverBackground = LyricsPalette.DefaultBackground;
             _coverSubdued = LyricsPalette.DefaultSubdued;
-            _readingPreview.SetPixels([]);
+            _readingPreview.SetArtwork(null);
             if (track is null || !ReadingPalettePreview.IsSelected(App.Settings.BackgroundMode))
                 ApplyActivePalette(animate: true);
             if (track is null) return;
@@ -2906,7 +2906,7 @@ public sealed class MainActivity : Activity
         }
         // Sharing and the audio dialog always use the original Android colors.
         (_coverBackground, _coverSubdued) = LyricsPalette.FromPixels(pixels);
-        _readingPreview.SetPixels(pixels);
+        _readingPreview.SetArtwork(ct => LyricsPalette.SampleReadingPixels(bitmap, ct));
         ApplyActivePalette(animate: true);
     }
 
