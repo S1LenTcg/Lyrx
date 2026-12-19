@@ -54,11 +54,13 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
 
     public TrackInfo? CurrentTrack { get; private set; }
     public bool IsPlaying { get; private set; }
+    internal bool WaitingAtEnd { get; private set; }
     public bool TimingDiagnostics { get; set; }
 
     public event Action<TrackInfo?>? TrackChanged;
     public event Action<bool>? IsPlayingChanged;
     public event Action? ArtworkChanged;
+    internal event Action? EndWaitChanged;
 
     public AndroidNowPlayingSource(Context context)
     {
@@ -452,8 +454,10 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
         var identityChanged = !string.Equals(trackIdentity, _lastTrackIdentity, StringComparison.Ordinal);
         var nextPlaying = nextSample?.State == PlaybackStateCode.Playing;
         var playingChanged = nextPlaying != IsPlaying;
+        var wasWaiting = WaitingAtEnd;
 
         _sample = nextSample;
+        WaitingAtEnd = nextPlaying && nextTrack is not null && _netEaseClock?.WaitingAtEnd == true;
         CurrentTrack = nextTrack;
         _lastTrackIdentity = trackIdentity;
         IsPlaying = nextPlaying;
@@ -464,6 +468,11 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
             ArtworkChanged?.Invoke();
         if (playingChanged)
             IsPlayingChanged?.Invoke(nextPlaying);
+        if (wasWaiting != WaitingAtEnd)
+        {
+            AndroidLog.Write(WaitingAtEnd ? "[media] 网易云曲尾超过 10 秒未切换" : "[media] 已退出曲尾等待");
+            EndWaitChanged?.Invoke();
+        }
     }
 
     private static string? TrackIdentity(TrackInfo? track) => track is null

@@ -65,6 +65,10 @@
 
 在荣耀 Play 4T Pro（Android 10）上，如果暂停一段时间后继续播放，歌词需要重新打开 Lyrx 才出现，可在 **系统设置 → 应用 → 应用管理 → Lyrx → 耗电详情 → 启动管理** 中关闭「自动管理」，仅打开「允许后台活动」。这可能增加后台耗电。测试设备在自动管理下出现过进程冻结，手动允许后台活动后，实测恢复播放时歌词能重新出现。
 
+### 网易云卡在曲尾
+
+网易云仍报告播放中，且歌词页进度连续到达曲尾至少 10 秒时，Lyrx 会提示「网易云播放进度未更新」。可点 **打开网易云** 查看播放器，再返回 Lyrx。Lyrx 不会自行打开播放器、重播或跳到下一首。暂停、换歌或进度回到曲中后提示会消失。此提示只反映媒体会话进度，无法判断扬声器是否正在出声。
+
 ## 取色预览版（本地内测）
 
 试用包名为 `app.lyrx.palette`，桌面名称为「Lyrx 取色预览」。它使用单独的设置、通知监听服务和分享文件地址，能与原版并存。试用时单独为「Lyrx 取色预览 · 播放状态监听」开启通知使用权。只体验歌词页配色无需悬浮窗或无障碍权限。
@@ -74,10 +78,12 @@
 开发环境配置好后，在仓库根目录单独构建 arm64 试用包。发布构建不传此属性。
 
 ```powershell
-dotnet build android/Lyrx.Android -c Release -p:LyrxPalettePreview=true --artifacts-path artifacts/palette-android/v2.4.1
+dotnet build android/Lyrx.Android -c Release -p:LyrxPalettePreview=true --artifacts-path artifacts/palette-android/v2.4.2
 ```
 
 ## 开发者测试
+
+在仓库根目录执行 `dotnet run --project android/tests/TrackSwitch`，可检查切歌、位置回报延迟、曲尾等待、单曲循环、暂停、拖动、倍速和预览取色任务取消。
 
 [封面取色真机回归](tests/PaletteDevice/README.md) 可在独立测试包中检查 Android 位图解码、预览采样、分享配色和歌词对比度，并与 Windows 的同批样本逐张比较。
 

@@ -83,5 +83,35 @@ internal static class ReadingPaletteTests
         jobs[5].Source.SetResult(expected);
         Require(await current == expected, "Lost the current request after a late failure");
         Console.WriteLine("PASS: opt-in palette, cross-format parity, fallback, cancellation, stale results and cache");
+
+        // Model a burst of artwork deliveries where decoding finishes in reverse order.
+        var gates = Enumerable.Range(0, 20).Select(_ =>
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        int issued = 0;
+        var burst = new ReadingPalettePreview(async (sample, token) =>
+        {
+            var gate = gates[issued++];
+            await gate.Task;
+            // Even a decoder ignoring cancellation must not be able to repaint the UI.
+            return CoverPaletteExtractor.ExtractFromArgb32(sample(token));
+        });
+        var requests = new List<Task<CoverReadingPalette?>>();
+        int[] latestPixels = [];
+        for (int i = 0; i < gates.Length; i++)
+        {
+            var color = unchecked((int)0xFF174891) + i * 0x00090000;
+            latestPixels = [color, color, 0];
+            burst.SetPixels(latestPixels);
+            requests.Add(burst.ResolveAsync());
+        }
+        var newest = CoverPaletteExtractor.ExtractFromArgb32(latestPixels);
+        for (int i = gates.Length - 1; i >= 0; i--)
+        {
+            gates[i].SetResult();
+            var result = await requests[i].WaitAsync(TimeSpan.FromSeconds(5));
+            Require(i == gates.Length - 1 ? result == newest : result is null, "Out-of-order artwork result");
+        }
+        Require(await burst.ResolveAsync() == newest && issued == gates.Length, "Latest artwork cache lost");
+        Console.WriteLine("PASS: 20 distinct synthetic covers completed in reverse order");
     }
 }

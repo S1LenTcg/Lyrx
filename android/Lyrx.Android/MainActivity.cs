@@ -218,7 +218,10 @@ public sealed class MainActivity : Activity
     private ObjectAnimator? _scrollAnimator;
 
     private LinearLayout _rootLayout = null!;
-    private LinearLayout _permissionBanner = null!;
+    private LinearLayout _playbackBanner = null!;
+    private TextView _bannerTitle = null!;
+    private TextView _bannerDescription = null!;
+    private Button _bannerAction = null!;
     private FrameLayout _lyricsPanel = null!;
     private GradientDrawable _panelBgDrawable = null!;
     private GradientDrawable _topFadeDrawable = null!;
@@ -307,7 +310,7 @@ public sealed class MainActivity : Activity
         if (!HandleDesktopLyricsTileIntent() && App.Settings.DesktopLyricsEnabled)
             StartDesktopLyrics();
         App.BluetoothAudio.Refresh();
-        RefreshPermissionBanner();
+        RefreshPlaybackBanner();
         var artworkChangedOnSameTrack = _artworkDirtyWhilePaused
             && SameTrackIdentity(_track, App.NowPlaying.CurrentTrack);
         _artworkDirtyWhilePaused = false;
@@ -831,7 +834,7 @@ public sealed class MainActivity : Activity
         _bluetoothNameView.SetTextSize(ComplexUnitType.Sp, isTablet ? 13.5f : 12.5f);
     }
 
-    private LinearLayout BuildPermissionBanner()
+    private LinearLayout BuildPlaybackBanner()
     {
         var card = new LinearLayout(this)
         {
@@ -843,12 +846,12 @@ public sealed class MainActivity : Activity
         card.SetPadding(Dp(14), Dp(10), Dp(12), Dp(10));
 
         var col = new LinearLayout(this) { Orientation = global::Android.Widget.Orientation.Vertical };
-        var title = new TextView(this) { Text = "需要开启「通知使用权」" };
+        var title = _bannerTitle = new TextView(this);
         title.SetTextColor(Color.White);
         title.SetTextSize(ComplexUnitType.Sp, 13);
         UiHelpers.SetFontWeight(title, UiHelpers.FontWeightSemiBold);
 
-        var desc = new TextView(this) { Text = "开启后可自动读取正在播放的曲目、封面与进度" };
+        var desc = _bannerDescription = new TextView(this);
         desc.SetTextColor(LyricsPalette.MutedGray);
         desc.SetTextSize(ComplexUnitType.Sp, 11.5f);
         UiHelpers.SetFontWeight(desc, UiHelpers.FontWeightRegular);
@@ -860,9 +863,8 @@ public sealed class MainActivity : Activity
             RightMargin = Dp(10),
         });
 
-        var goBtn = new Button(this)
+        var goBtn = _bannerAction = new Button(this)
         {
-            Text = "去授权",
             Background = UiHelpers.RoundedRect(this, LyricsPalette.AccentGreen, 14),
             Gravity = GravityFlags.Center,
         };
@@ -874,7 +876,7 @@ public sealed class MainActivity : Activity
         goBtn.SetPadding(Dp(14), 0, Dp(14), 0);
         goBtn.SetMinHeight(0);
         goBtn.SetMinimumHeight(0);
-        goBtn.Click += (_, _) => OpenNotificationListenerSettings();
+        goBtn.Click += (_, _) => HandlePlaybackBannerAction();
 
         card.AddView(goBtn, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WrapContent, Dp(30)));
@@ -899,8 +901,8 @@ public sealed class MainActivity : Activity
         panelContent.AddView(_shareHeaderBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
 
-        _permissionBanner = BuildPermissionBanner();
-        panelContent.AddView(_permissionBanner, new LinearLayout.LayoutParams(
+        _playbackBanner = BuildPlaybackBanner();
+        panelContent.AddView(_playbackBanner, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
         {
             LeftMargin = Dp(12),
@@ -1492,14 +1494,14 @@ public sealed class MainActivity : Activity
         }
 
         var (lyricsLeftPad, lyricsRightPad) = ComputeLyricsHorizontalPadding(isTablet, consoleWidth);
-        if (_permissionBanner.LayoutParameters is LinearLayout.LayoutParams bannerLp)
+        if (_playbackBanner.LayoutParameters is LinearLayout.LayoutParams bannerLp)
         {
             bannerLp.LeftMargin = isTablet
                 ? lyricsLeftPad
                 : Dp(_isLandscapeLayout ? 18 : 12) + (_isLandscapeLayout ? 0 : left);
             bannerLp.TopMargin = top + Dp(isTablet ? 12 : 8);
             bannerLp.RightMargin = isTablet ? lyricsRightPad : Dp(12) + right;
-            _permissionBanner.LayoutParameters = bannerLp;
+            _playbackBanner.LayoutParameters = bannerLp;
         }
 
         if (_shareHeaderBar is not null)
@@ -1511,7 +1513,7 @@ public sealed class MainActivity : Activity
 
         if (_topFadeView.LayoutParameters is FrameLayout.LayoutParams fadeLp)
         {
-            fadeLp.Height = _isShareSelecting || _permissionBanner.Visibility == ViewStates.Visible
+            fadeLp.Height = _isShareSelecting || _playbackBanner.Visibility == ViewStates.Visible
                 ? Dp(18)
                 : top + Dp(isTablet ? 46 : 36);
             _topFadeView.LayoutParameters = fadeLp;
@@ -1569,7 +1571,7 @@ public sealed class MainActivity : Activity
         }
         else
         {
-            top = _permissionBanner.Visibility == ViewStates.Visible
+            top = _playbackBanner.Visibility == ViewStates.Visible
                 ? Dp(14)
                 : _insetTop + Dp(isTablet ? 44 : 32);
             bottom = Math.Max(halfView, _isLandscapeLayout ? _insetBottom + Dp(isTablet ? 60 : 48) : 0);
@@ -1812,6 +1814,7 @@ public sealed class MainActivity : Activity
         App.Coordinator.TranslationStatusChanged += OnTranslationUpdated;
         App.NowPlaying.TrackChanged += OnTrackUpdated;
         App.NowPlaying.IsPlayingChanged += OnPlayingUpdated;
+        App.NowPlaying.EndWaitChanged += OnEndWaitChanged;
         App.NowPlaying.ArtworkChanged += OnArtworkUpdated;
         App.BluetoothAudio.ConnectedDeviceChanged += OnBluetoothDeviceUpdated;
     }
@@ -1824,6 +1827,7 @@ public sealed class MainActivity : Activity
         app.Coordinator.TranslationStatusChanged -= OnTranslationUpdated;
         app.NowPlaying.TrackChanged -= OnTrackUpdated;
         app.NowPlaying.IsPlayingChanged -= OnPlayingUpdated;
+        app.NowPlaying.EndWaitChanged -= OnEndWaitChanged;
         app.NowPlaying.ArtworkChanged -= OnArtworkUpdated;
         app.BluetoothAudio.ConnectedDeviceChanged -= OnBluetoothDeviceUpdated;
     }
@@ -1843,6 +1847,12 @@ public sealed class MainActivity : Activity
     private void OnPlayingUpdated(bool _) => RunWhileResumed(() =>
     {
         UpdateTransportAndButtons();
+        StartUiLoopIfNeeded();
+    });
+    private void OnEndWaitChanged() => RunWhileResumed(() =>
+    {
+        RefreshPlaybackBanner();
+        RefreshFrameTick();
         StartUiLoopIfNeeded();
     });
     private void OnArtworkUpdated() => RunIfAlive(() =>
@@ -1873,17 +1883,19 @@ public sealed class MainActivity : Activity
         });
     }
 
+    private bool NeedsFrameUpdates => _manualScroll || (App.NowPlaying.IsPlaying && !App.NowPlaying.WaitingAtEnd);
+
     private void StartUiLoopIfNeeded()
     {
         _tickRunnable ??= () =>
         {
             if (_disposed || !_isResumed) return;
             RefreshFrameTick();
-            if (App.NowPlaying.IsPlaying || _manualScroll)
+            if (NeedsFrameUpdates)
                 _uiHandler.PostDelayed(_tickRunnable!, 33);
         };
         _uiHandler.RemoveCallbacks(_tickRunnable);
-        if (_isResumed && (App.NowPlaying.IsPlaying || _manualScroll))
+        if (_isResumed && NeedsFrameUpdates)
             _uiHandler.Post(_tickRunnable);
     }
 
@@ -2649,7 +2661,7 @@ public sealed class MainActivity : Activity
         }
         RegisterShareBackCallback();
         UpdateShareSelectionChrome();
-        ApplySystemBarInsets(_insetLeft, _insetTop, _insetRight, _insetBottom);
+        RefreshPlaybackBanner();
         ApplyShareRowSpacing(compact: true);
         RefreshAllRowVisualStates(animate: true);
 
@@ -2695,7 +2707,7 @@ public sealed class MainActivity : Activity
             _resumePill.Visibility = ViewStates.Gone;
         }
 
-        ApplySystemBarInsets(_insetLeft, _insetTop, _insetRight, _insetBottom);
+        RefreshPlaybackBanner();
         ApplyShareRowSpacing(compact: false);
         RefreshAllRowVisualStates(animate: true);
         if (resumeAutoScroll)
@@ -3079,11 +3091,36 @@ public sealed class MainActivity : Activity
         }
     }
 
-    private void RefreshPermissionBanner()
+    private void RefreshPlaybackBanner()
     {
         var granted = App.NowPlaying.HasNotificationAccess();
-        _permissionBanner.Visibility = granted ? ViewStates.Gone : ViewStates.Visible;
+        var waiting = granted && App.NowPlaying.WaitingAtEnd && !_isShareSelecting;
+        _playbackBanner.Visibility = !granted || waiting ? ViewStates.Visible : ViewStates.Gone;
+        _bannerTitle.Text = waiting ? "网易云播放进度未更新" : "需要开启「通知使用权」";
+        _bannerDescription.Text = waiting ? "已到曲尾，打开播放器查看播放状态" : "开启后可自动读取正在播放的曲目、封面与进度";
+        _bannerAction.Text = waiting ? "打开网易云" : "去授权";
         ApplySystemBarInsets(_insetLeft, _insetTop, _insetRight, _insetBottom);
+    }
+
+    private void HandlePlaybackBannerAction()
+    {
+        if (!App.NowPlaying.HasNotificationAccess())
+        {
+            OpenNotificationListenerSettings();
+            return;
+        }
+        if (!App.NowPlaying.WaitingAtEnd) return;
+        try
+        {
+            using var launch = PackageManager?.GetLaunchIntentForPackage("com.netease.cloudmusic");
+            if (launch is not null)
+            {
+                StartActivity(launch);
+                return;
+            }
+        }
+        catch (Exception ex) { AndroidLog.Write($"[media] 无法打开网易云: {ex.Message}"); }
+        Toast.MakeText(this, "请从桌面打开网易云音乐", ToastLength.Short)?.Show();
     }
 
     private void ToggleTranslationDisplay()

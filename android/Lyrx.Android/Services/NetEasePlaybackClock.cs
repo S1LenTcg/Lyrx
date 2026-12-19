@@ -4,6 +4,8 @@ namespace Musebase.Android.Services;
 // from the local clock so polling the same stale state cannot undo a track change.
 internal sealed class NetEasePlaybackClock
 {
+    private const long EndGraceMs = 10_000;
+    private long? _endObservedAt;
     private string? _title;
     private string? _artist;
     private (long Position, long Clock)? _lastReport;
@@ -14,6 +16,7 @@ internal sealed class NetEasePlaybackClock
     private bool _awaitingNewTrackPosition;
 
     internal bool Estimating { get; private set; }
+    internal bool WaitingAtEnd { get; private set; }
 
     internal (long Position, long Clock) Observe(string title, long position, long timestamp,
         bool playing, float speed, long now, long? durationMs = null, string? artist = null)
@@ -37,13 +40,13 @@ internal sealed class NetEasePlaybackClock
         var elapsed = _playing ? Math.Max(0, now - _clock) : 0;
         var current = _position < 0 ? -1 : _position + (long)(elapsed * (double)_speed);
 
-        // A single-track loop may only publish a new zero sample at each start.
+        // NetEase can report the same small nonzero offset on successive starts.
         // An unchanged timestamp is just a poll, even after the duration expires.
-        var replay = !changed && playing && position == 0 && durationMs > 0 && current >= durationMs
+        var replay = !changed && playing && position is >= 0 and <= 1500 && durationMs > position && current >= durationMs
             && timestamp > _lastReport?.Clock && timestamp <= now;
         if (replay)
         {
-            _position = 0;
+            _position = position;
             _clock = timestamp;
             Estimating = false;
         }
@@ -77,6 +80,15 @@ internal sealed class NetEasePlaybackClock
         _title = title;
         _playing = playing;
         _speed = speed;
+
+        // Android may re-stamp a clamped end position at every poll. Measure how
+        // long we actually observe the end, independent of the reported timestamp.
+        var projected = _position + Math.Max(0, now - _clock) * (double)_speed;
+        if (changed || !playing || durationMs is not > 0 || _position < 0 || projected < durationMs)
+            _endObservedAt = null;
+        else
+            _endObservedAt ??= now;
+        WaitingAtEnd = now - _endObservedAt >= EndGraceMs;
         return (_position, _clock);
     }
 }
