@@ -1,4 +1,6 @@
 using Android.Graphics;
+using Musebase.Android.Services;
+using Musebase.Core.Palette;
 
 namespace Musebase.Android.UI;
 
@@ -10,7 +12,7 @@ internal readonly record struct ClassicThemePreset(
     bool IsDynamic = false);
 
 /// <summary>
-/// 与桌面端 <c>ClassicLyricsPalette</c> 一致的主题预设、动态取色（HSL 分桶）及颜色混合工具。
+/// 保留原有封面与分享配色。新版动态取色仅由歌词页按需启用。
 /// </summary>
 internal static class LyricsPalette
 {
@@ -29,10 +31,13 @@ internal static class LyricsPalette
 
     public static readonly Color DefaultBackground = Color.Rgb(51, 51, 51);
     public static readonly Color DefaultSubdued = Color.Rgb(179, 179, 179);
+    public static Color ToAndroidColor(RgbColor color) => Color.Rgb(color.R, color.G, color.B);
 
     public static readonly IReadOnlyList<ClassicThemePreset> ThemePresets =
     [
         new("dynamic", "跟随专辑封面动态取色（默认）", Color.Rgb(51, 51, 51), Color.Rgb(179, 179, 179), IsDynamic: true),
+        new(ReadingPalettePreview.Mode, "封面取色（预览）", ToAndroidColor(CoverPaletteExtractor.DefaultBackground),
+            ToAndroidColor(CoverPaletteExtractor.DefaultSubdued), IsDynamic: true),
         new("spotify-green", "深林暗绿（Spotify 经典绿）", Color.Rgb(27, 77, 52), Color.Rgb(154, 198, 175)),
         new("midnight", "极夜纯黑（OLED 深邃黑）", Color.Rgb(22, 22, 22), Color.Rgb(158, 158, 158)),
         new("ocean", "深海靛蓝（Midnight Blue）", Color.Rgb(26, 58, 92), Color.Rgb(148, 178, 210)),
@@ -129,10 +134,10 @@ internal static class LyricsPalette
         return 0.2126 * Linearize(color.R) + 0.7152 * Linearize(color.G) + 0.0722 * Linearize(color.B);
     }
 
-    public static (Color Background, Color Subdued) FromCover(Bitmap? cover)
+    public static int[] SamplePixels(Bitmap? cover)
     {
         if (cover is null || cover.IsRecycled || cover.Width <= 0 || cover.Height <= 0)
-            return (DefaultBackground, DefaultSubdued);
+            return [];
 
         var maxSide = Math.Max(cover.Width, cover.Height);
         var scale = Math.Min(1.0, 64.0 / maxSide);
@@ -142,11 +147,23 @@ internal static class LyricsPalette
         using var sample = targetW == cover.Width && targetH == cover.Height
             ? null
             : Bitmap.CreateScaledBitmap(cover, targetW, targetH, true);
-        var src = sample ?? cover;
+        var scaled = sample ?? cover;
+        // Hardware bitmaps from a media session cannot be read directly with GetPixels.
+        using var software = scaled.GetConfig() == Bitmap.Config.Hardware
+            ? scaled.Copy(Bitmap.Config.Argb8888!, false)
+            : null;
+        var src = software ?? scaled;
 
         var pixels = new int[src.Width * src.Height];
         src.GetPixels(pixels, 0, src.Width, 0, 0, src.Width, src.Height);
+        return pixels;
+    }
 
+    public static (Color Background, Color Subdued) FromCover(Bitmap? cover) => FromPixels(SamplePixels(cover));
+
+    public static (Color Background, Color Subdued) FromPixels(int[] pixels)
+    {
+        if (pixels.Length == 0) return (DefaultBackground, DefaultSubdued);
         var buckets = new (double Area, double R, double G, double B)[HueBuckets, LightnessBuckets];
         double visibleArea = 0;
 

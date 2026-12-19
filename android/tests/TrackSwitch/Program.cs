@@ -125,6 +125,7 @@ Verify(engine.CurrentStatus?.Kind == LyricsStatusKind.HiddenByUser &&
 if (failures.Count != 0) throw new Exception(string.Join(", ", failures));
 await SearchRecoveryTests.RunAsync();
 await LyricsSafetyTests.RunAsync();
+await ReadingPaletteTests.RunAsync();
 Console.WriteLine("Track switch and status bar line checks passed.");
 
 sealed class SwitchingTranslator(Action switchTrack) : ITranslator

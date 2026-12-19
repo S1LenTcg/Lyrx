@@ -16,6 +16,13 @@
     <AndroidStoreUncompressedFileExtensions>$(AndroidStoreUncompressedFileExtensions);.ttf;.otf</AndroidStoreUncompressedFileExtensions>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(LyrxPalettePreview)' == 'true'">
+    <ApplicationId>app.lyrx.palette</ApplicationId>
+    <ApplicationTitle>Lyrx Palette</ApplicationTitle>
+    <ApplicationDisplayVersion>1.1.0-palette.2.4</ApplicationDisplayVersion>
+    <DefineConstants>$(DefineConstants);LYRX_PALETTE_PREVIEW</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">
     <!-- 仅输出真机 arm64-v8a 架构，并关闭 AOT 以显著缩小正式包体积 -->
     <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>

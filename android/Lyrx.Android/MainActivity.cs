@@ -30,7 +30,7 @@ namespace Musebase.Android;
 [IntentFilter([global::Android.Service.QuickSettings.TileService.ActionQsTilePreferences],
     Categories = [Intent.CategoryDefault])]
 [Activity(
-    Label = "@string/app_name",
+    Label = LyrxApp.AppLabel,
     MainLauncher = true,
     Exported = true,
     LaunchMode = LaunchMode.SingleTop,
@@ -194,6 +194,7 @@ public sealed class MainActivity : Activity
     private long _coverGeneration;
     private string? _lastCoverKey;
     private Bitmap? _coverBitmap;
+    private readonly ReadingPalettePreview _readingPreview = new();
     private double? _pendingSeekSeconds;
     private long _pendingSeekDeadlineMs;
     private bool _disposed;
@@ -413,6 +414,7 @@ public sealed class MainActivity : Activity
     protected override void OnDestroy()
     {
         _disposed = true;
+        _readingPreview.Cancel();
         StopUiLoop();
         HideRotateHintPill();
         UnregisterShareBackCallback();
@@ -2815,25 +2817,17 @@ public sealed class MainActivity : Activity
     private void RefreshCoverArt(TrackInfo? track, bool resetBeforeLoad = false)
     {
         var gen = Interlocked.Increment(ref _coverGeneration);
-        if (track is null)
+        if (track is null || resetBeforeLoad)
         {
             _lastCoverKey = null;
             _coverBitmap = null;
             _coverView.SetImageBitmap(null);
             _coverBackground = LyricsPalette.DefaultBackground;
             _coverSubdued = LyricsPalette.DefaultSubdued;
-            ApplyActivePalette(animate: true);
-            return;
-        }
-
-        if (resetBeforeLoad)
-        {
-            _lastCoverKey = null;
-            _coverBitmap = null;
-            _coverView.SetImageBitmap(null);
-            _coverBackground = LyricsPalette.DefaultBackground;
-            _coverSubdued = LyricsPalette.DefaultSubdued;
-            ApplyActivePalette(animate: true);
+            _readingPreview.SetPixels([]);
+            if (track is null || !ReadingPalettePreview.IsSelected(App.Settings.BackgroundMode))
+                ApplyActivePalette(animate: true);
+            if (track is null) return;
         }
 
         var direct = App.NowPlaying.GetCurrentArtworkBitmap();
@@ -2846,7 +2840,12 @@ public sealed class MainActivity : Activity
 
         var uri = App.NowPlaying.GetCurrentArtworkUri()
             ?? App.Coordinator.LyricsFor(track)?.Metadata.ArtworkUrl?.ToString();
-        if (string.IsNullOrWhiteSpace(uri)) return;
+        if (string.IsNullOrWhiteSpace(uri))
+        {
+            if (resetBeforeLoad && ReadingPalettePreview.IsSelected(App.Settings.BackgroundMode))
+                ApplyActivePalette(animate: true);
+            return;
+        }
 
         var expectedKey = LyrxApp.TrackOffsetKey(track);
         _ = Task.Run(async () =>
@@ -2854,8 +2853,13 @@ public sealed class MainActivity : Activity
             var bmp = await LoadCoverFromUriAsync(uri);
             RunIfAlive(() =>
             {
-                if (gen != _coverGeneration || bmp is null) return;
+                if (gen != _coverGeneration) return;
                 if (!SameTrackIdentity(App.NowPlaying.CurrentTrack, track)) return;
+                if (bmp is null)
+                {
+                    if (_coverBitmap is null) ApplyActivePalette(animate: true);
+                    return;
+                }
                 _lastCoverKey = expectedKey;
                 ApplyCoverBitmap(bmp);
             });
@@ -2893,13 +2897,51 @@ public sealed class MainActivity : Activity
     {
         _coverBitmap = bitmap;
         _coverView.SetImageBitmap(bitmap);
-        (_coverBackground, _coverSubdued) = LyricsPalette.FromCover(bitmap);
+        int[] pixels;
+        try { pixels = LyricsPalette.SamplePixels(bitmap); }
+        catch (Exception e)
+        {
+            AndroidLog.Write($"[cover] 无法读取封面像素: {e.Message}");
+            pixels = [];
+        }
+        // Sharing and the audio dialog always use the original Android colors.
+        (_coverBackground, _coverSubdued) = LyricsPalette.FromPixels(pixels);
+        _readingPreview.SetPixels(pixels);
         ApplyActivePalette(animate: true);
     }
 
     private void ApplyActivePalette(bool animate)
     {
+        if (ReadingPalettePreview.IsSelected(App.Settings.BackgroundMode))
+        {
+            _ = ApplyReadingPreviewAsync(animate);
+            return;
+        }
+        _readingPreview.Cancel();
         var (bg, subdued) = LyricsPalette.Resolve(App.Settings.BackgroundMode, (_coverBackground, _coverSubdued));
+        ApplyReadingColors(bg, subdued, animate);
+    }
+
+    private async Task ApplyReadingPreviewAsync(bool animate)
+    {
+        var track = _track;
+        try
+        {
+            var result = await _readingPreview.ResolveAsync();
+            if (result is not { } p || _disposed || !ReadingPalettePreview.IsSelected(App.Settings.BackgroundMode)
+                || !SameTrackIdentity(track, _track)) return;
+            ApplyReadingColors(LyricsPalette.ToAndroidColor(p.Background), LyricsPalette.ToAndroidColor(p.Subdued), animate);
+        }
+        catch (Exception e)
+        {
+            AndroidLog.Write($"[cover] 新版取色失败: {e.Message}");
+            if (!_disposed && ReadingPalettePreview.IsSelected(App.Settings.BackgroundMode) && SameTrackIdentity(track, _track))
+                ApplyReadingColors(_coverBackground, _coverSubdued, animate);
+        }
+    }
+
+    private void ApplyReadingColors(Color bg, Color subdued, bool animate)
+    {
         var previousBg = _background;
         _background = bg;
         _subdued = subdued;
@@ -2907,6 +2949,7 @@ public sealed class MainActivity : Activity
         if (_rows.Count == 0)
             _emptyHintView.SetTextColor(_subdued);
 
+        _bgAnimator?.Cancel();
         if (!animate || previousBg == bg)
         {
             ApplyPanelColors(bg);
@@ -2915,7 +2958,6 @@ public sealed class MainActivity : Activity
             return;
         }
 
-        _bgAnimator?.Cancel();
         if (ValueAnimator.OfArgb(previousBg.ToArgb(), bg.ToArgb()) is not { } anim)
         {
             ApplyPanelColors(bg);

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows.Media.Imaging;
 using Musebase.Core.Palette;
+using Musebase.Android.Services;
 using Musebase.Windows;
 using static Musebase.Core.Palette.CoverPaletteExtractor;
 
@@ -27,6 +28,7 @@ internal static class Program
         var ids = new HashSet<string>();
         var minWhite = double.MaxValue;
         var minSubdued = double.MaxValue;
+        var android = new ReadingPalettePreview();
         foreach (var item in samples)
         {
             var id = (string)item!["id"]!;
@@ -44,6 +46,10 @@ internal static class Program
             var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             timings.Add(ms);
             if (live != Check(id, pixels)) throw new InvalidOperationException($"Unstable thumbnail {id}");
+            // Isolate app logic from platform-specific bitmap decoding.
+            android.SetPixels(MemoryMarshal.Cast<byte, int>(pixels).ToArray());
+            if (android.ResolveAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult() != live)
+                throw new InvalidOperationException($"Android preview differs for {id}");
             if (Math.Max(bitmap.PixelWidth, bitmap.PixelHeight) < 1024 && live != full)
                 throw new InvalidOperationException($"Unexpected decode mismatch for {id}");
             var wc = WhiteContrast(live.Background);
@@ -54,7 +60,7 @@ internal static class Program
                 live = live.Background.ToHex(), liveSubdued = live.Subdued.ToHex(), ms, wc, sc });
         }
         timings.Sort();
-        var stats = new { count = rows.Count, medianMs = timings[(rows.Count - 1) / 2],
+        var stats = new { count = rows.Count, androidSamePixelsPassed = rows.Count, medianMs = timings[(rows.Count - 1) / 2],
             p90Ms = timings[(int)Math.Ceiling(rows.Count * .9) - 1], maxMs = timings[^1], minWhite, minSubdued };
         Console.WriteLine(JsonSerializer.Serialize(stats));
         using var report = File.Open(args[1], FileMode.CreateNew, FileAccess.Write);

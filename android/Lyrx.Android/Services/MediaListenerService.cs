@@ -9,8 +9,8 @@ namespace Musebase.Android.Services;
 /// 读取当前正在播放的音乐会话、元数据与播放进度。
 /// </summary>
 [Service(
-    Name = "app.lyrx.android.MediaListenerService",
-    Label = "@string/media_listener_label",
+    Name = LyrxApp.ComponentPrefix + ".MediaListenerService",
+    Label = LyrxApp.MediaLabel,
     Exported = true,
     Permission = "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE")]
 [IntentFilter(["android.service.notification.NotificationListenerService"])]

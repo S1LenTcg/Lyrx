@@ -19,13 +19,13 @@ namespace Musebase.Android.Services;
 /// 通过 <c>content://</c> URI 安全授予系统分享面板与第三方应用读取权限。
 /// </summary>
 [ContentProvider(
-    ["app.lyrx.android.shareprovider"],
+    [LyrxApp.ShareAuthority],
     Name = "app.lyrx.android.ShareImageProvider",
     Exported = false,
     GrantUriPermissions = true)]
 public sealed class ShareImageProvider : ContentProvider
 {
-    public const string Authority = "app.lyrx.android.shareprovider";
+    public const string Authority = LyrxApp.ShareAuthority;
 
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(ShareImageProvider))]
     public ShareImageProvider()

@@ -78,9 +78,11 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
             if (string.IsNullOrWhiteSpace(enabled)) return false;
             var flattened = _listenerComponent.FlattenToString();
             var shortName = _listenerComponent.FlattenToShortString();
-            return enabled.Contains(flattened, StringComparison.OrdinalIgnoreCase)
-                || enabled.Contains(shortName, StringComparison.OrdinalIgnoreCase)
-                || enabled.Contains(_context.PackageName ?? "", StringComparison.OrdinalIgnoreCase);
+            // A separately installed preview must not satisfy the main app's permission check.
+            return enabled.Split(':').Any(entry =>
+                string.Equals(entry, flattened, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry, shortName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry, _context.PackageName, StringComparison.OrdinalIgnoreCase));
         }
         catch
         {

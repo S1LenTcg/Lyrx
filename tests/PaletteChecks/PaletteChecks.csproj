@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Lyrx.Core/Lyrx.Core.csproj" />
     <Compile Include="../../src/Lyrx.Windows/ClassicLyricsPalette.cs" Link="ClassicLyricsPalette.cs" />
+    <Compile Include="../../android/Lyrx.Android/Services/ReadingPalettePreview.cs" Link="ReadingPalettePreview.cs" />
     <Content Include="synthetic/*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

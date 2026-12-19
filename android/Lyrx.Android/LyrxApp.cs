@@ -13,9 +13,20 @@ namespace Musebase.Android;
 /// Android 应用入口：初始化日志、设置、安全密钥存储、<see cref="AndroidNowPlayingSource"/>
 /// 以及跨平台核心引擎 <see cref="LyricsCoordinator"/>。
 /// </summary>
-[Application(Label = "@string/app_name", Theme = "@style/LyrxTheme")]
+[Application(Label = LyrxApp.AppLabel, Theme = "@style/LyrxTheme")]
 public sealed class LyrxApp : Application, Application.IActivityLifecycleCallbacks
 {
+#if LYRX_PALETTE_PREVIEW
+    internal const string AppLabel = "Lyrx 取色预览";
+    internal const string MediaLabel = "Lyrx 取色预览 · 播放状态监听";
+    internal const string ComponentPrefix = "app.lyrx.palette";
+#else
+    internal const string AppLabel = "@string/app_name";
+    internal const string MediaLabel = "@string/media_listener_label";
+    internal const string ComponentPrefix = "app.lyrx.android";
+#endif
+    internal const string ShareAuthority = ComponentPrefix + ".shareprovider";
+
     public static LyrxApp Instance { get; private set; } = null!;
 
     public AndroidAppSettings Settings { get; private set; } = null!;

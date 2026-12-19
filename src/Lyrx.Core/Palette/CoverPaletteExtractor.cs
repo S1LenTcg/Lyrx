@@ -73,8 +73,10 @@ public static class CoverPaletteExtractor
     /// 从 ARGB32 整型数组（每像素 <c>0xAARRGGBB</c>，供 Android <c>Bitmap.GetPixels</c> 直接调用）提取歌词页配色。
     /// 与 <see cref="ExtractFromBgra32"/> 对相同输入像素返回完全一致的 RGB 色值。
     /// </summary>
-    public static CoverReadingPalette ExtractFromArgb32(ReadOnlySpan<int> argbPixels, int maxColors = 20)
+    public static CoverReadingPalette ExtractFromArgb32(ReadOnlySpan<int> argbPixels, int maxColors = 20,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (argbPixels.IsEmpty)
             return new CoverReadingPalette(DefaultBackground, DefaultSubdued);
 
@@ -93,7 +95,7 @@ public static class CoverPaletteExtractor
             AccumulatePixel(r, g, b, a, opaquePixels, colorAlphaWeights, ref totalVisibleWeight, ref weightedLightSum);
         }
 
-        return ExtractEnsemble(opaquePixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, maxColors);
+        return ExtractEnsemble(opaquePixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, maxColors, cancellationToken);
     }
 
     // 多聚类数集成：K 值以调用方 maxColors 为中心，覆盖 16~32，取与其余结果感知色差总和最小的结果
@@ -104,7 +106,7 @@ public static class CoverPaletteExtractor
         Dictionary<uint, double> colorAlphaWeights,
         double totalVisibleWeight,
         double weightedLightSum,
-        int maxColors, CancellationToken cancellationToken = default)
+        int maxColors, CancellationToken cancellationToken)
     {
         if (opaquePixels.Count == 0) return new(DefaultBackground, DefaultSubdued);
         var pixels = opaquePixels.ToArray();

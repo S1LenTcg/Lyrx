@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../../../src/Lyrx.Engine/Lyrx.Engine.csproj" />
     <Compile Include="../../Lyrx.Android/Services/NetEasePlaybackClock.cs" />
+    <Compile Include="../../Lyrx.Android/Services/ReadingPalettePreview.cs" />
     <Compile Include="../../Lyrx.Android/Services/StatusBarLyricsOptions.cs" />
     <Compile Include="../../Lyrx.Android/Services/StatusBarTimeline.cs" />
   </ItemGroup>

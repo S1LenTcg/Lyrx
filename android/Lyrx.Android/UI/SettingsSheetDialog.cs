@@ -1541,14 +1541,17 @@ internal static partial class SettingsSheetDialog
             };
         }
 
+        bool preview = ReadingPalettePreview.IsSelected(preset.Id);
         var grad = new GradientDrawable(
             GradientDrawable.Orientation.TlBr,
-            [Color.Rgb(68, 126, 168).ToArgb(), Color.Rgb(150, 82, 124).ToArgb()]);
+            preview
+                ? [Color.Rgb(8, 102, 83).ToArgb(), Color.Rgb(124, 90, 49).ToArgb()]
+                : [Color.Rgb(68, 126, 168).ToArgb(), Color.Rgb(150, 82, 124).ToArgb()]);
         grad.SetCornerRadius(UiHelpers.Dp(ctx, 16));
         grad.SetStroke(Math.Max(1, UiHelpers.Dp(ctx, 1)), ColorStateList.ValueOf(Color.Argb(90, 255, 255, 255)));
 
         var host = new FrameLayout(ctx) { Background = grad };
-        var tag = new TextView(ctx) { Text = "动", Gravity = GravityFlags.Center };
+        var tag = new TextView(ctx) { Text = preview ? "新" : "动", Gravity = GravityFlags.Center };
         tag.SetTextColor(Color.White);
         tag.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 11f);
         UiHelpers.SetFontWeight(tag, UiHelpers.FontWeightBold);
@@ -2142,6 +2145,7 @@ internal static partial class SettingsSheetDialog
         {
             if (string.Equals(preset.Id, presetId, StringComparison.OrdinalIgnoreCase))
             {
+                if (ReadingPalettePreview.IsSelected(preset.Id)) return "取色预览";
                 if (preset.IsDynamic) return "跟随封面";
                 return preset.Label.Split('（')[0];
             }

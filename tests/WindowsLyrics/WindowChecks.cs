@@ -387,7 +387,19 @@ internal sealed partial class ClassicLyricsWindow
         Require(_playbackLayer.Opacity == 1 && _playbackLayer.IsHitTestVisible, "brief leave hid the toolbar");
         MouseEvent(MouseEnterEvent); Pump(2350);
         Require(_playbackLayer.Opacity == 1 && !_hidePlayback.IsEnabled, "return failed to cancel pending hide");
-        MouseEvent(MouseLeaveEvent); Pump(5550);
+        // Verify the configured timer separately from the frame on which WPF completes the fade.
+        void WaitForHide()
+        {
+            var deadline = Environment.TickCount64 + _settings.PlaybackHideDelaySeconds * 1000 + 550;
+            while (_playbackLayer.IsHitTestVisible && Environment.TickCount64 < deadline) Pump(25);
+            Require(!_playbackLayer.IsHitTestVisible, "hide timer did not start the transition");
+            var transition = PlaybackTransition(1, 0);
+            Require(transition.KeyFrames[^1].KeyTime.TimeSpan == TimeSpan.FromMilliseconds(360),
+                "unexpected hide animation duration");
+            deadline = Environment.TickCount64 + 900;
+            while (_playbackLayer.Opacity > 0 && Environment.TickCount64 < deadline) Pump(16);
+        }
+        MouseEvent(MouseLeaveEvent); WaitForHide();
         Require(_playbackLayer.Opacity == 0 && _controlsSlide.Y == 10,
             $"leave timer failed: opacity={_playbackLayer.Opacity} slide={_controlsSlide.Y} reveal={GetValue(PlaybackRevealProperty)} base={GetAnimationBaseValue(PlaybackRevealProperty)}");
         _settings.PlaybackHideDelaySeconds = 2;
@@ -396,7 +408,7 @@ internal sealed partial class ClassicLyricsWindow
             "custom delay did not apply");
         _isFullscreen = true;
         MouseEvent(MouseEnterEvent);
-        Pump(2550);
+        WaitForHide();
         Require(_playbackLayer.Opacity == 0 && !_playbackLayer.IsHitTestVisible, "fullscreen did not hide");
         SetPointerInside(true);
         Pump(430);
