@@ -103,7 +103,7 @@ internal static class Program
             var (hue, sat, _) = ToHsl(bg.R, bg.G, bg.B);
             var originalHue = ToHsl(color.R, color.G, color.B).Hue;
             var delta = Math.Abs(hue - originalHue);
-            if (Math.Min(delta, 360 - delta) > 2 || sat is < 0.55 or > 0.70
+            if (Math.Min(delta, 360 - delta) > 2 || sat is < 0.72 or > 0.90
                 || RelativeLuminance(bg) > 0.13 || palette.Subdued != BuildSubdued(bg))
                 throw new InvalidOperationException($"Unexpected reading palette for {color.ToHex()}: {bg.ToHex()}");
         }

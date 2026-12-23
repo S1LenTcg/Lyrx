@@ -379,21 +379,24 @@ public static class CoverPaletteExtractor
         return lo;
     }
 
-    // 集成选色完成后再统一柔化，避免改变候选色之间的距离和最终色相。
+    // 集成选色完成后再统一映射：参考 Inobtenio / Spotify 思路，避免降饱和造成发灰发脏。
+    // 保持（或微幅增强）干净色相的饱和度，改为通过压低亮度到沉稳深色区间来控制刺激度并确保白字对比度 ≥ 5.5。
     private static CoverReadingPalette BuildReadingPalette(RgbColor bg)
     {
         if (bg == DefaultBackground) return new(DefaultBackground, DefaultSubdued);
 
         var (hue, saturation, _) = ToHsl(bg.R, bg.G, bg.B);
         double lum = RelativeLuminance(bg);
-        double vivid = SmoothStep(0.28, 0.86, saturation);
-        // 鲜艳中间调小幅压暗，亮部仅保留超出 0.11 的亮度差的 40%。
-        double targetLum = lum - 0.012 * vivid * SmoothStep(0.035, 0.065, lum)
-            - 0.60 * Math.Max(0, lum - 0.11);
-        if (vivid > 0 || targetLum < lum)
+        double targetSat = saturation >= 0.25 ? Math.Min(0.86, saturation * 1.04) : saturation;
+        bool isGold = hue is >= 32.0 and <= 56.0 && saturation >= 0.55;
+        double maxLum = isGold ? 0.125 : 0.115;
+        double targetLum = Math.Min(lum > 0.085 ? lum * 0.85 : lum, maxLum);
+
+        double lightness = FindLightness(hue, targetSat, targetLum, 235);
+        bg = FromHsl(hue, targetSat, lightness);
+        while (WhiteContrast(bg) < 5.5 && lightness > 0.04)
         {
-            double targetSat = saturation * (1 - 0.23 * vivid);
-            double lightness = FindLightness(hue, targetSat, targetLum, 235);
+            lightness -= 0.005;
             bg = FromHsl(hue, targetSat, lightness);
         }
 
