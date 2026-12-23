@@ -16,4 +16,6 @@ dotnet run -c Release --project tests/PaletteChecks -- artifacts/palette-review 
 
 批量检查还将同一组采样像素交给 Android 的 `ReadingPalettePreview` 后台任务，逐张核对背景色与待唱行颜色。报告的 `androidSamePixelsPassed` 只统计相同输入的结果，Android 平台的图片解码、缩放和界面显示要另外做真机验证。
 
-检查项包括重复取色、BGRA 与 ARGB 输入一致性、白字对比度 ≥ 4.5、待唱行对比度 ≥ 3.8（白字 ≥ 5.5 时要求 ≥ 4.5）。报告中 full 代表原图直采，live 代表 Windows 生产解码路径。最长边超过 1024 像素时会限制解码尺寸，两者允许存在差异。ms 只计单次核心取色，不含解码、缩放、绘制和队列等待。
+检查项包括重复取色、BGRA 与 ARGB 输入一致性、白字对比度 ≥ 5.5、待唱行对比度 ≥ 4.5。另用 6 种鲜艳纯色检查最终背景的色相、饱和度、相对亮度和待唱行配色。
+
+报告中 full 代表原图直采，live 代表 Windows 生产解码路径。最长边超过 1024 像素时会限制解码尺寸，两者允许存在差异。ms 只计单次核心取色，不含解码、缩放、绘制和队列等待。

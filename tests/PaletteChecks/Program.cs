@@ -16,6 +16,7 @@ internal static class Program
     static void Main(string[] args)
     {
         CheckFixtures();
+        CheckVividBackgrounds();
         if (args.Length == 0) return;
         if (args.Length != 2) throw new ArgumentException("Expected <manifest directory> <output.json>");
 
@@ -86,9 +87,27 @@ internal static class Program
             throw new InvalidOperationException($"Unstable or mismatched pixel formats for {id}");
         var wc = WhiteContrast(p.Background);
         var sc = PairContrast(p.Subdued, p.Background);
-        if (wc < 4.5 || sc < (wc >= 5.5 ? 4.5 : 3.8))
+        if (wc < 5.5 || sc < 4.5)
             throw new InvalidOperationException($"Low contrast {id}: {wc:F3}, {sc:F3}");
         return p;
+    }
+
+    static void CheckVividBackgrounds()
+    {
+        RgbColor[] colors = [new(255, 0, 0), new(255, 180, 0), new(0, 255, 0),
+            new(0, 255, 255), new(0, 0, 255), new(255, 0, 180)];
+        foreach (var color in colors)
+        {
+            var palette = Check(color.ToHex(), [color.B, color.G, color.R, 255]);
+            var bg = palette.Background;
+            var (hue, sat, _) = ToHsl(bg.R, bg.G, bg.B);
+            var originalHue = ToHsl(color.R, color.G, color.B).Hue;
+            var delta = Math.Abs(hue - originalHue);
+            if (Math.Min(delta, 360 - delta) > 2 || sat is < 0.55 or > 0.70
+                || RelativeLuminance(bg) > 0.13 || palette.Subdued != BuildSubdued(bg))
+                throw new InvalidOperationException($"Unexpected reading palette for {color.ToHex()}: {bg.ToHex()}");
+        }
+        Console.WriteLine("PASS: 6 vivid cover checks");
     }
 
     static void CheckFixtures()

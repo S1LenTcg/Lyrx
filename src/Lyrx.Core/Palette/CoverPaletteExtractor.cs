@@ -111,7 +111,7 @@ public static class CoverPaletteExtractor
         if (opaquePixels.Count == 0) return new(DefaultBackground, DefaultSubdued);
         var pixels = opaquePixels.ToArray();
         int baseK = Math.Clamp(maxColors, 8, 64);
-        var results = new List<CoverReadingPalette>(EnsembleOffsets.Length);
+        var results = new List<RgbColor>(EnsembleOffsets.Length);
         foreach (int off in EnsembleOffsets)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -119,7 +119,7 @@ public static class CoverPaletteExtractor
             results.Add(ExtractCore(pixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, k));
         }
 
-        var labs = results.Select(r => ToLab(r.Background)).ToArray();
+        var labs = results.Select(ToLab).ToArray();
         int bestIdx = 0;
         double bestSum = double.PositiveInfinity;
         for (int i = 0; i < results.Count; i++)
@@ -134,7 +134,7 @@ public static class CoverPaletteExtractor
                 bestIdx = i;
             }
         }
-        return results[bestIdx];
+        return BuildReadingPalette(results[bestIdx]);
     }
 
     private static void AccumulatePixel(
@@ -154,14 +154,13 @@ public static class CoverPaletteExtractor
         weightedLightSum += w * l;
     }
 
-    private static CoverReadingPalette ExtractCore(
+    private static RgbColor ExtractCore(
         uint[] opaquePixels,
         Dictionary<uint, double> colorAlphaWeights,
         double totalVisibleWeight,
         double weightedLightSum,
         int maxColors)
     {
-        var fallback = new CoverReadingPalette(DefaultBackground, DefaultSubdued);
         double coverMeanLightness = weightedLightSum / totalVisibleWeight;
 
         // 1. Celebi 确定性聚类，并将半透明像素权重精确归并至最近质心
@@ -261,7 +260,7 @@ public static class CoverPaletteExtractor
 
         double chromaticTotalShare = candidates.Sum(c => c.Share);
         if (chromaticTotalShare < 0.030)
-            return fallback;
+            return DefaultBackground;
 
         // 5. 大面积主体氛围选色
         SwatchNode? dominant = null;
@@ -282,7 +281,7 @@ public static class CoverPaletteExtractor
         }
 
         if (dominant is not { } dom)
-            return fallback;
+            return DefaultBackground;
 
         // 6. 素底 / 同冷暖色系鲜艳主视觉跃迁：
         // 当大面积底色偏灰/素淡 (HctChroma < 22) 且存在占比 >= 3.2%、高色度 (HctChroma >= 36, Sat >= 0.48) 的设计焦点色时：
@@ -353,11 +352,23 @@ public static class CoverPaletteExtractor
                 maxAllowedChannel = 176;
         }
 
+        double lo = FindLightness(winner.Hue, targetSat, targetLum, maxAllowedChannel);
+        var bg = FromHsl(winner.Hue, targetSat, lo);
+        while (WhiteContrast(bg) < minWc && lo > 0.04)
+        {
+            lo -= 0.005;
+            bg = FromHsl(winner.Hue, targetSat, lo);
+        }
+        return bg;
+    }
+
+    private static double FindLightness(double hue, double saturation, double targetLum, byte maxAllowedChannel)
+    {
         double lo = 0.02, hi = 0.80;
         for (int i = 0; i < 14; i++)
         {
             double mid = 0.5 * (lo + hi);
-            var probe = FromHsl(winner.Hue, targetSat, mid);
+            var probe = FromHsl(hue, saturation, mid);
             byte maxCh = Math.Max(probe.R, Math.Max(probe.G, probe.B));
             if (RelativeLuminance(probe) < targetLum && maxCh <= maxAllowedChannel)
                 lo = mid;
@@ -365,16 +376,28 @@ public static class CoverPaletteExtractor
                 hi = mid;
         }
 
-        var bg = FromHsl(winner.Hue, targetSat, lo);
-        while (WhiteContrast(bg) < minWc && lo > 0.04)
+        return lo;
+    }
+
+    // 集成选色完成后再统一柔化，避免改变候选色之间的距离和最终色相。
+    private static CoverReadingPalette BuildReadingPalette(RgbColor bg)
+    {
+        if (bg == DefaultBackground) return new(DefaultBackground, DefaultSubdued);
+
+        var (hue, saturation, _) = ToHsl(bg.R, bg.G, bg.B);
+        double lum = RelativeLuminance(bg);
+        double vivid = SmoothStep(0.28, 0.86, saturation);
+        // 鲜艳中间调小幅压暗，亮部仅保留超出 0.11 的亮度差的 40%。
+        double targetLum = lum - 0.012 * vivid * SmoothStep(0.035, 0.065, lum)
+            - 0.60 * Math.Max(0, lum - 0.11);
+        if (vivid > 0 || targetLum < lum)
         {
-            lo -= 0.005;
-            bg = FromHsl(winner.Hue, targetSat, lo);
+            double targetSat = saturation * (1 - 0.23 * vivid);
+            double lightness = FindLightness(hue, targetSat, targetLum, 235);
+            bg = FromHsl(hue, targetSat, lightness);
         }
 
-        double minSubContrast = WhiteContrast(bg) >= 5.5 ? 4.55 : Math.Max(3.80, WhiteContrast(bg) * 0.80);
-        var subdued = BuildSubdued(bg, minSubContrast);
-        return new CoverReadingPalette(bg, subdued);
+        return new CoverReadingPalette(bg, BuildSubdued(bg));
     }
 
     // 每次合并只改变一个质心。保留原索引及遍历顺序，等距时仍取最后一对。
