@@ -4,14 +4,14 @@ namespace Musebase.Android.Services;
 
 // Keep the displayed text and its timing together, including during a pending crossfade.
 internal sealed record StatusBarLine(string Text, double Span, IReadOnlyList<KaraokeMark>? Marks = null,
-    double? Duration = null, int LeadingSpaces = 0)
+    double? Duration = null, int LeadingSpaces = 0, bool EstimateHighlight = false)
 {
     internal static StatusBarLine From(PlaybackViewState state, StatusBarLyricsOptions options)
     {
         if (options.PreferTranslation && !string.IsNullOrWhiteSpace(state.LineTranslation))
             return new(state.LineTranslation.Trim(), state.LineSpanSeconds);
 
-        return Original(state, options.Karaoke);
+        return Original(state, options.Karaoke) with { EstimateHighlight = options.Karaoke };
     }
 
     internal static StatusBarLine Original(PlaybackViewState state, bool useTiming = true)
@@ -31,7 +31,23 @@ internal sealed class StatusBarTimeline
 
     internal static StatusBarTimeline? Create(StatusBarLine line, Func<int, float> position)
     {
-        if (line.Marks is not { Count: > 0 } marks || line.Text.Length == 0) return null;
+        if (line.Text.Length == 0) return null;
+        if (line.Marks is { Count: > 0 } marks && TryBuild(line, marks, position) is { } timed)
+            return timed;
+        // Only status lyrics opt in. Spread an untimed line over whole graphemes
+        // so emoji and combining marks never get separate timing slots.
+        if (!line.EstimateHighlight || !double.IsFinite(line.Span) || line.Span <= 0) return null;
+        var starts = System.Globalization.StringInfo.ParseCombiningCharacters(line.Text);
+        var estimated = new KaraokeMark[starts.Length];
+        for (var i = 1; i < starts.Length; i++)
+            estimated[i - 1] = new(starts[i], line.Span * i / starts.Length);
+        estimated[^1] = new(line.Text.Length, line.Span);
+        return TryBuild(line with { LeadingSpaces = 0 }, estimated, position);
+    }
+
+    private static StatusBarTimeline? TryBuild(StatusBarLine line, IReadOnlyList<KaraokeMark> marks,
+        Func<int, float> position)
+    {
         var length = line.Text.Length;
         var start = position(0);
         var end = position(length);

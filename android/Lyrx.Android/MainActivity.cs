@@ -194,6 +194,10 @@ public sealed class MainActivity : Activity
     private long _coverGeneration;
     private string? _lastCoverKey;
     private Bitmap? _coverBitmap;
+    internal Bitmap? PreviewArtwork => _coverBitmap;
+    internal Color OriginalCoverColor => _coverBackground;
+    internal (Color Background, Color Subdued) PreviewColors => (_background, _subdued);
+    internal event Action? PreviewChanged;
     private readonly ReadingPalettePreview _readingPreview = new();
     private double? _pendingSeekSeconds;
     private long _pendingSeekDeadlineMs;
@@ -679,14 +683,14 @@ public sealed class MainActivity : Activity
         else
         {
             var coverRadiusDp = isTablet ? 6f : 4f;
-            var coverThumbSize = Dp(isTablet ? 58 : 46);
+            var coverThumbSize = Dp(isTablet ? 58 : 49);
 
             _coverFrame.Background = UiHelpers.RoundedRect(this, LyricsPalette.CoverFrameBackground, coverRadiusDp);
             _coverFrame.OutlineProvider = new RoundedOutlineProvider(Dp(coverRadiusDp));
 
             _titleView.Gravity = GravityFlags.Left;
-            _titleView.SetTextSize(ComplexUnitType.Sp, isTablet ? 16f : 14f);
-            UiHelpers.SetFontWeight(_titleView, isTablet ? UiHelpers.FontWeightSemiBold : UiHelpers.FontWeightRegular);
+            _titleView.SetTextSize(ComplexUnitType.Sp, isTablet ? 16f : 15.5f);
+            UiHelpers.SetFontWeight(_titleView, UiHelpers.FontWeightSemiBold);
 
             _artistView.Gravity = GravityFlags.Left;
             _artistView.SetTextSize(ComplexUnitType.Sp, isTablet ? 13.5f : 12f);
@@ -778,9 +782,9 @@ public sealed class MainActivity : Activity
         }
 
         var skipSize = Dp(isTablet ? 52 : 42);
-        var playSize = Dp(isTablet ? 52 : 40);
-        var playRadius = isTablet ? 26f : 20f;
-        var transportGap = Dp(isTablet ? 28 : 22);
+        var playSize = Dp(isTablet ? 52 : isLandscape ? 40 : 50);
+        var playRadius = isTablet ? 26f : isLandscape ? 20f : 25f;
+        var transportGap = Dp(isTablet ? 28 : isLandscape ? 22 : 31);
 
         if (_prevBtnHost.LayoutParameters is LinearLayout.LayoutParams prevLp)
         {
@@ -1187,7 +1191,7 @@ public sealed class MainActivity : Activity
         {
             Orientation = global::Android.Widget.Orientation.Vertical,
         };
-        _footerView.SetBackgroundColor(LyricsPalette.ChromeBackground);
+        _footerView.SetBackgroundColor(Color.Rgb(9, 9, 9));
         var (initTopPad, initBottomPad) = ComputePortraitConsoleVerticalPadding(IsTablet(), _insetBottom);
         _footerView.SetPadding(Dp(14), initTopPad, Dp(14), initBottomPad);
 
@@ -2209,7 +2213,7 @@ public sealed class MainActivity : Activity
 
         var mainSize = isTablet
             ? MathF.Round(Math.Clamp(textColDp / 15.5f, 34f, 42f))
-            : (_isLandscapeLayout ? 25f : 24f);
+            : (_isLandscapeLayout ? 25f : Math.Clamp(MathF.Round(textColDp / 12.5f), 24f, 27f));
         var subSize = MathF.Max(isTablet ? 19f : 14f, MathF.Round(mainSize * 0.56f));
         var mainLineMult = (_latinMetrics ? 1.24f : 1.12f) * (float)lineScale;
 
@@ -2917,7 +2921,8 @@ public sealed class MainActivity : Activity
             pixels = [];
         }
         // Sharing and the audio dialog always use the original Android colors.
-        (_coverBackground, _coverSubdued) = LyricsPalette.FromPixels(pixels);
+        (_coverBackground, _coverSubdued) = LyricsPalette.FromPixels(pixels, out var highlight);
+        App.NowPlaying.SetCoverHighlight(highlight);
         _readingPreview.SetArtwork(ct => LyricsPalette.SampleReadingPixels(bitmap, ct));
         ApplyActivePalette(animate: true);
     }
@@ -2957,6 +2962,7 @@ public sealed class MainActivity : Activity
         var previousBg = _background;
         _background = bg;
         _subdued = subdued;
+        PreviewChanged?.Invoke();
 
         if (_rows.Count == 0)
             _emptyHintView.SetTextColor(_subdued);
@@ -3011,8 +3017,8 @@ public sealed class MainActivity : Activity
         _playBtnHost.Alpha = controls.CanPlayPause ? 1f : 0.35f;
         _nextBtnHost.Alpha = controls.CanNext ? 1f : 0.35f;
 
-        _prevIcon.Configure(ClassicIconKind.Previous, LyricsPalette.MutedGray, iconFraction: 0.56f);
-        _nextIcon.Configure(ClassicIconKind.Next, LyricsPalette.MutedGray, iconFraction: 0.56f);
+        _prevIcon.Configure(ClassicIconKind.Previous, Color.White, iconFraction: 0.56f);
+        _nextIcon.Configure(ClassicIconKind.Next, Color.White, iconFraction: 0.56f);
         _playIcon.Configure(
             App.NowPlaying.IsPlaying ? ClassicIconKind.Pause : ClassicIconKind.Play,
             LyricsPalette.ChromeBackground,

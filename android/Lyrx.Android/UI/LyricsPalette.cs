@@ -180,50 +180,16 @@ internal static class LyricsPalette
         h = bitmap.Height;
         var input = new int[w * h];
         bitmap.GetPixels(input, 0, w, 0, 0, w, h);
-        return AreaSample(input, w, h, ct);
-    }
-
-    private static int[] AreaSample(int[] input, int w, int h, CancellationToken ct)
-    {
-        var scale = 64d / Math.Max(w, h);
-        int tw = Math.Max(1, (int)Math.Round(w * scale)), th = Math.Max(1, (int)Math.Round(h * scale));
-        var output = new int[tw * th];
-        // Integer grid: each input pixel spans tw x th units, each output spans w x h.
-        for (int y = 0; y < th; y++)
-        {
-            ct.ThrowIfCancellationRequested();
-            int top = y * h, bottom = top + h;
-            for (int x = 0; x < tw; x++)
-            {
-                int left = x * w, right = left + w;
-                long a = 0, r = 0, g = 0, b = 0;
-                for (int sy = top / th; sy * th < bottom; sy++)
-                {
-                    int dy = Math.Min(bottom, (sy + 1) * th) - Math.Max(top, sy * th);
-                    for (int sx = left / tw; sx * tw < right; sx++)
-                    {
-                        int dx = Math.Min(right, (sx + 1) * tw) - Math.Max(left, sx * tw);
-                        int pixel = input[sy * w + sx];
-                        int weight = dx * dy * (pixel >>> 24);
-                        a += weight;
-                        r += weight * ((pixel >> 16) & 255);
-                        g += weight * ((pixel >> 8) & 255);
-                        b += weight * (pixel & 255);
-                    }
-                }
-                if (a == 0) continue;
-                int area = w * h;
-                output[y * tw + x] = (int)((a + area / 2) / area) << 24
-                    | (int)((r + a / 2) / a) << 16 | (int)((g + a / 2) / a) << 8 | (int)((b + a / 2) / a);
-            }
-        }
-        return output;
+        return CoverPixelSampler.Sample(input, w, h, ct);
     }
 
     public static (Color Background, Color Subdued) FromCover(Bitmap? cover) => FromPixels(SamplePixels(cover));
 
-    public static (Color Background, Color Subdued) FromPixels(int[] pixels)
+    public static (Color Background, Color Subdued) FromPixels(int[] pixels) => FromPixels(pixels, out _);
+
+    internal static (Color Background, Color Subdued) FromPixels(int[] pixels, out int? highlight)
     {
+        highlight = null;
         if (pixels.Length == 0) return (DefaultBackground, DefaultSubdued);
         var buckets = new (double Area, double R, double G, double B)[HueBuckets, LightnessBuckets];
         double visibleArea = 0;
@@ -277,6 +243,10 @@ internal static class LyricsPalette
                 KeepBest(ref vibrant, hue, saturation,
                     population * 1.2 + saturation * 1.4 + 1 - Math.Abs(0.45 - lightness) / 0.25);
         }
+
+        // Reuse the winning cover hue but keep the lyric legible on dark backgrounds.
+        if ((darkVibrant ?? vibrant ?? muted) is { Saturation: >= 0.10 } accent)
+            highlight = FromHsl(accent.Hue, Math.Clamp(accent.Saturation, .52, .86), .74).ToArgb() & 0xFFFFFF;
 
         if (darkVibrant is { } dark)
             return (FromHsl(dark.Hue, Math.Min(0.84, 0.23 + dark.Saturation * 0.66), 0.36 - dark.Saturation * 0.255),

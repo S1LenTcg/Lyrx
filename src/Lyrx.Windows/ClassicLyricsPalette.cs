@@ -14,6 +14,13 @@ internal readonly record struct ClassicThemePreset(
 
 internal static class ClassicLyricsPalette
 {
+    internal readonly record struct CoverColors(
+        (Color Background, Color Subdued) Current,
+        (Color Background, Color Subdued) Legacy)
+    {
+        public (Color Background, Color Subdued) Select(bool legacy) => legacy ? Legacy : Current;
+    }
+
     private const int HueBuckets = 18;
     private const int LightnessBuckets = 5;
 
@@ -69,21 +76,47 @@ internal static class ClassicLyricsPalette
     public static (Color Background, Color Subdued) FromCover(BitmapSource? cover, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        var pixels = SamplePixels(cover);
+        var pixels = SampleReadingPixels(cover, ct);
         if (pixels.Length == 0)
             return (ThemePresets[0].Background, ThemePresets[0].Subdued);
 
-        var palette = CoverPaletteExtractor.ExtractFromBgra32(pixels, cancellationToken: ct);
+        var palette = CoverPaletteExtractor.ExtractFromArgb32(pixels, cancellationToken: ct);
         return (
             Color.FromRgb(palette.Background.R, palette.Background.G, palette.Background.B),
             Color.FromRgb(palette.Subdued.R, palette.Subdued.G, palette.Subdued.B));
     }
 
+    // Both algorithms use the same decoded bitmap. Keep the original sampling
+    // for the legacy setting and share cards.
+    internal static CoverColors ExtractBoth(BitmapSource? cover, CancellationToken ct = default)
+    {
+        var current = FromCover(cover, ct);
+        ct.ThrowIfCancellationRequested();
+        return new CoverColors(current, FromCoverLegacy(cover));
+    }
+
+    internal static int[] SampleReadingPixels(BitmapSource? cover, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (cover is null || cover.PixelWidth <= 0 || cover.PixelHeight <= 0)
+            return [];
+
+        int width = cover.PixelWidth, height = cover.PixelHeight;
+        var source = cover.Format == PixelFormats.Bgra32
+            ? cover
+            : new FormatConvertedBitmap(cover, PixelFormats.Bgra32, null, 0);
+        var pixels = new int[checked(width * height)];
+        source.CopyPixels(pixels, width * 4, 0);
+        return CoverPixelSampler.Sample(pixels, width, height, ct);
+    }
+
     /// <summary>保留 f885e4b 基线 18 色相桶算法，作为对照与回退路径。</summary>
-    public static (Color Background, Color Subdued) FromCoverLegacy(BitmapSource? cover)
+    public static (Color Background, Color Subdued) FromCoverLegacy(BitmapSource? cover) =>
+        LegacyColors(SamplePixels(cover));
+
+    private static (Color Background, Color Subdued) LegacyColors(byte[] pixels)
     {
         var fallback = (Color.FromRgb(51, 51, 51), Color.FromRgb(179, 179, 179));
-        var pixels = SamplePixels(cover);
         if (pixels.Length == 0) return fallback;
 
         // 相近色相跨明暗合并。每个像素在相邻两个色组间分摊，红色跨过 0° 时仍是同一组。

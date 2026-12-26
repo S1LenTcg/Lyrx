@@ -1,6 +1,6 @@
 namespace Musebase.Android.Services;
 
-internal readonly record struct AnchorObstacle(int Left, int Top, int Right, int Bottom)
+internal readonly record struct AnchorObstacle(int Left, int Top, int Right, int Bottom, bool IsTextInput = false)
 {
     internal bool Overlaps(int x, int width, int gap) => Right + gap > x && Left - gap < x + width;
 }
@@ -8,6 +8,54 @@ internal readonly record struct AnchorObstacle(int Left, int Top, int Right, int
 internal enum SmartStage { Hidden, Bilingual, Original, Compact, StatusBar }
 
 internal readonly record struct SmartPlacement(SmartStage Stage, int X, int Y, int Width, int Height);
+
+// Scrolling lists repeatedly expose and cover the same small gap. Leave an
+// obstructed slot immediately, but require a stable gap before expanding again.
+internal sealed class SmartPlacementStability
+{
+    private const int SettleMs = 420;
+    // Recovering from the strip changes both the position and the number of
+    // rows. Allow more than two 250 ms accessibility samples to settle.
+    private const int StripSettleMs = 650;
+    // WeChat can hold a displaced list for two seconds across multiple pulls.
+    // Only delay expansion from a safe strip in the same scrolling window.
+    private const int ListStripSettleMs = 2500;
+    private SmartPlacement? _candidate;
+    private long _since;
+
+    internal int DelayMs { get; private set; }
+
+    internal SmartPlacement Resolve(SmartPlacement previous, SmartPlacement next, bool canRetain, long now,
+        long? lastScroll = null, bool listWindow = false)
+    {
+        if (canRetain && next != previous)
+        {
+            if (_candidate != next)
+            {
+                _candidate = next;
+                _since = now;
+            }
+            // A pulled list can expose a stable-looking gap even as the finger
+            // keeps moving. Do not promote until scrolling in this window settles.
+            if (lastScroll is { } scroll && scroll > _since) _since = Math.Min(now, scroll);
+            var delay = previous.Stage != SmartStage.StatusBar ? SettleMs
+                : listWindow ? ListStripSettleMs : StripSettleMs;
+            if (now - _since < delay)
+            {
+                DelayMs = delay - (int)(now - _since);
+                return previous;
+            }
+        }
+        Reset();
+        return next;
+    }
+
+    internal void Reset()
+    {
+        _candidate = null;
+        DelayMs = 0;
+    }
+}
 
 internal readonly record struct AnchorMotion(float From, int DurationMs, bool Reveal)
 {
@@ -84,6 +132,20 @@ internal sealed record SmartArea(int Left, int Top, int Right, int Bottom,
 {
     private int Dp(int value) => (int)MathF.Round(value * Density);
 
+    internal bool CanRetain(SmartPlacement previous, IReadOnlyList<AnchorObstacle> obstacles,
+        bool bilingual, StatusBarLyricsOptions? fallback)
+    {
+        var (stage, x, y, width, height) = previous;
+        if (stage == SmartStage.Hidden || (stage == SmartStage.Bilingual && !bilingual)
+            || x < Left || x + width > Right || y < Top || y + height > Bottom) return false;
+        if (stage == SmartStage.StatusBar)
+            return fallback != null && y == Top + Dp(fallback.GapDp)
+                && fallback.Place(Right - Left, Density) == (x - Left, width)
+                && !CoversInput(obstacles, x, y, width, height);
+        return LyricsAnchor.Place(obstacles, x, width, Top, Header, Limit, Dp(4),
+            height, Dp(72), y, HasHeader) == y;
+    }
+
     internal SmartPlacement Choose(IReadOnlyList<AnchorObstacle> obstacles, int? previous,
         bool bilingual, StatusBarLyricsOptions? fallback, Func<SmartStage, int, int> measure)
     {
@@ -112,14 +174,18 @@ internal sealed record SmartArea(int Left, int Top, int Right, int Bottom,
             if (slim.Stage != SmartStage.Hidden) return slim;
         }
 
-        // The explicitly configured status strip can overlap underlying content,
-        // just like manual status mode. Never place it outside the safe window.
+        // A fallback strip may cover a dense feed, but must leave editors readable.
         if (fallback == null) return default;
         var (offset, width) = fallback.Place(available, Density);
         int y = Top + Dp(fallback.GapDp);
         int h = measure(SmartStage.StatusBar, width);
-        return y + h <= Bottom ? new(SmartStage.StatusBar, Left + offset, y, width, h) : default;
+        return y + h <= Bottom && !CoversInput(obstacles, Left + offset, y, width, h)
+            ? new(SmartStage.StatusBar, Left + offset, y, width, h) : default;
     }
+
+    private static bool CoversInput(IReadOnlyList<AnchorObstacle> obstacles, int x, int y, int width, int height) =>
+        obstacles.Any(rect => rect.IsTextInput && rect.Overlaps(x, width, 0)
+            && rect.Top < y + height && rect.Bottom > y);
 
     private static readonly SmartStage[] SingleLineStages = [SmartStage.Original, SmartStage.Compact];
 }
@@ -148,6 +214,12 @@ internal static class LyricsAnchor
 
     // A wide scroll surface starting near the top identifies the page body even
     // when a custom UI exposes no toolbar and only a single button far below it.
+    // A list keeps its viewport while its rows stretch away from the toolbar
+    // during overscroll. The transient gap belongs to the list, too.
+    internal static bool ReserveListViewport(string kind, bool scrollable) =>
+        scrollable && (kind.EndsWith("ListView", StringComparison.Ordinal)
+            || kind.EndsWith("RecyclerView", StringComparison.Ordinal));
+
     internal static bool IsPageBody(int left, int top, int width, int height,
         int windowWidth, int windowHeight, int headerLimit) =>
         top >= 0 && top <= headerLimit && left >= 0 && left + width <= windowWidth
@@ -159,6 +231,11 @@ internal static class LyricsAnchor
         // Don't chase gaps deep in the content (e.g. between a title and an
         // animated canvas). Prefer a shorter line near the toolbar instead.
         int start = Math.Max(top, header) + gap;
+        // A safe slot above the title must not jump below it every time a row
+        // scrolls away, only to jump straight back on the next snapshot.
+        if (hasHeader && previous is { } y && y + height <= header
+            && Find(obstacles, x, width, top + gap, Math.Min(limit, header), gap, height, y) == y)
+            return y;
         var below = Find(obstacles, x, width, start, Math.Min(limit, start + maxDrop + height),
             gap, height, previous);
         if (below != null || !hasHeader) return below;

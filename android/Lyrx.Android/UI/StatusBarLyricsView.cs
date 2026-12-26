@@ -48,8 +48,8 @@ internal sealed class StatusBarLyricsView : FrameLayout
 
     internal void ApplyStyle(StatusBarLyricsOptions style)
     {
-        _highlight = true;
-        SetHighlightColor(style.HighlightRgb);
+        _highlight = style.Karaoke;
+        ApplyColors(style);
         var ctx = Context!;
         _line.SetTextSize(ComplexUnitType.Sp, style.FontSp);
         UiHelpers.SetFontWeight(_line, style.Weight);
@@ -64,35 +64,43 @@ internal sealed class StatusBarLyricsView : FrameLayout
         ClipToOutline = style.Capsule;
     }
 
-    internal void ApplySmartStyle(float sp, bool capsule, bool translation)
+    internal void ApplyRowStyle(float sp, FloatingLyricsStyle style, bool translation)
     {
-        // The smart panel supplies its own capsule. Follow word timing without
-        // imposing the status strip's karaoke color on the regular overlay.
-        _highlight = false;
+        _highlight = style.Karaoke && !translation;
+        if (!_highlight) _line.SetHighlight(null);
+        ApplyColors(style);
         Background = null;
         ClipToOutline = false;
         _line.Alpha = 1f;
         _line.SetTextSize(ComplexUnitType.Sp, sp);
-        UiHelpers.SetFontWeight(_line, translation ? UiHelpers.FontWeightRegular : UiHelpers.FontWeightSemiBold);
-        _line.OutlineEnabled = !capsule;
+        UiHelpers.SetFontWeight(_line, translation ? UiHelpers.FontWeightRegular : style.Weight);
+        _line.OutlineEnabled = !style.Capsule;
         _textPadding = UiHelpers.Dp(Context!, 2);
         _line.SetPadding(_textPadding, translation ? UiHelpers.Dp(Context!, 3) : 0, _textPadding, 0);
     }
 
-    internal void SetHighlightColor(int rgb)
+    internal void ApplyColors(LyricsAppearance style)
     {
-        _line.KaraokeColor = new Color(unchecked((int)0xFF000000) | rgb);
-        _line.Invalidate();
+        if (!_highlight) return;
+        var colors = style.Colors(style.ColorMode == "cover" ? LyrxApp.Instance.NowPlaying.CoverHighlight : null);
+        _line.SetColors(colors.Start, colors.End, style.UnsungBrightness);
     }
 
-    internal void ShowSample(StatusBarLyricsOptions style, string original, string translation)
+    internal void ShowSample(string text, bool highlight)
     {
-        SetLine(new StatusBarLine(style.PreferTranslation ? translation : original, 0));
-        _sampleHighlight = style.Karaoke && !style.PreferTranslation;
+        SetLine(new StatusBarLine(text, 0));
+        _sampleHighlight = highlight;
+        RequestLayout();
     }
 
     internal void SetLine(StatusBarLine content, double elapsed = 0)
     {
+        var scroll = double.IsFinite(content.Span) && content.Span > 0 && ValueAnimator.AreAnimatorsEnabled();
+        if (_content == content && _scroll == scroll && !_sampleHighlight)
+        {
+            UpdateProgress(elapsed);
+            return;
+        }
         StopFrames();
         _sampleHighlight = false;
         _content = content;
@@ -100,10 +108,9 @@ internal sealed class StatusBarLyricsView : FrameLayout
         _elapsed = elapsed;
         _awaitingLayout = true;
         _line.SetHighlight(null);
-        _scroll = double.IsFinite(content.Span) && content.Span > 0 && ValueAnimator.AreAnimatorsEnabled();
+        _scroll = scroll;
         _line.Ellipsize = _scroll ? null : TextUtils.TruncateAt.End;
         _line.Text = content.Text.Replace('\n', ' ').Replace('\r', ' ');
-        MoveTo(0);
         RequestLayout();
     }
 
@@ -124,7 +131,10 @@ internal sealed class StatusBarLyricsView : FrameLayout
         _rtl = layout?.GetParagraphDirection(0) == TextLayoutDirection.RightToLeft;
         _viewportWidth = Width;
         _overflow = Math.Max(0, _line.Width - _viewportWidth);
-        _timeline = _scroll && layout != null && (_highlight || _overflow > 0)
+        // Disabling system animations stops marquee motion. Keep the sung
+        // portion visible on untruncated lines using engine ticks alone.
+        var staticHighlight = _highlight && layout != null && layout.GetEllipsisCount(0) == 0;
+        _timeline = layout != null && (staticHighlight || (_scroll && _overflow > 0))
             ? StatusBarTimeline.Create(_content, layout.GetPrimaryHorizontal) : null;
         HorizontalFadingEdgeEnabled = _scroll && _overflow > 0;
         _awaitingLayout = false;
@@ -144,8 +154,9 @@ internal sealed class StatusBarLyricsView : FrameLayout
     {
         if (!double.IsFinite(seconds)) return;
         _elapsed = seconds;
-        if (_awaitingLayout || !_scroll || (_timeline == null && _overflow == 0)) return;
+        if (_awaitingLayout || (_timeline == null && (!_scroll || _overflow == 0))) return;
         DrawProgress(seconds);
+        if (!_scroll) return;
         _tick = SystemClock.UptimeMillis();
         if (!interpolate || !IsAttachedToWindow) return;
         // Predict at most one engine tick. Skip idle sections and stop when ticks stop.

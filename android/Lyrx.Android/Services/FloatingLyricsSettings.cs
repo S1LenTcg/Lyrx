@@ -2,19 +2,38 @@ namespace Musebase.Android.Services;
 
 internal enum FloatingMode { Free, Smart, StatusBar }
 
-public sealed record FloatingLyricsStyle
+internal static class SmartAccess
 {
-    public bool Capsule { get; set; }
-    public string TextSize { get; set; } = "normal";
-    public bool? ShowTranslation { get; set; }
-    public bool HideInLandscape { get; set; }
-
-    internal (float Original, float Translation) FontSizes => TextSize switch
+    internal static bool ContainsService(string? list, string package, string service)
     {
-        "compact" => (14, 11),
-        "large" => (19, 15),
-        _ => (16, 13),
-    };
+        if (string.IsNullOrEmpty(list)) return false;
+        var full = $"{package}/{service}";
+        var shortName = service.StartsWith(package + ".", StringComparison.Ordinal)
+            ? $"{package}/{service[package.Length..]}" : null;
+        return list.Split(':').Any(id => id == full || id == shortName);
+    }
+}
+
+public sealed record FloatingLyricsStyle : LyricsAppearance
+{
+    public FloatingLyricsStyle() => Weight = 600;
+
+    // Retain the old JSON field, including preset names for the original sizes.
+    public string TextSize
+    {
+        get => FontSp switch { 14 => "compact", 16 => "normal", 19 => "large", _ => FontSp.ToString() };
+        set => FontSp = value switch
+        {
+            "compact" => 14, "large" => 19,
+            _ => int.TryParse(value, out var sp) ? sp : 16,
+        };
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public override int FontSp { get; set; } = 16;
+    public bool? ShowTranslation { get; set; }
+
+    internal (float Original, float Translation) FontSizes => (FontSp, MathF.Round(FontSp * .8f));
 }
 
 public sealed partial class AndroidAppSettings
@@ -30,6 +49,12 @@ public sealed partial class AndroidAppSettings
     internal FloatingLyricsStyle FreeStyle { get; } = new();
     public bool DesktopLyricsCapsule { get => FreeStyle.Capsule; set => FreeStyle.Capsule = value; }
     public string DesktopLyricsTextSize { get => FreeStyle.TextSize; set => FreeStyle.TextSize = value; }
+    public int DesktopLyricsWeight { get => FreeStyle.Weight; set => FreeStyle.Weight = value; }
+    public int DesktopLyricsOpacity { get => FreeStyle.Opacity; set => FreeStyle.Opacity = value; }
+    public bool DesktopLyricsKaraoke { get => FreeStyle.Karaoke; set => FreeStyle.Karaoke = value; }
+    public string? DesktopLyricsHighlightMode { get => FreeStyle.HighlightMode; set => FreeStyle.HighlightMode = value; }
+    public int DesktopLyricsUnsungBrightness { get => FreeStyle.UnsungBrightness; set => FreeStyle.UnsungBrightness = value; }
+    public int DesktopLyricsHighlightRgb { get => FreeStyle.HighlightRgb; set => FreeStyle.HighlightRgb = value; }
     public bool? DesktopLyricsShowTranslation { get => FreeStyle.ShowTranslation; set => FreeStyle.ShowTranslation = value; }
     public bool DesktopLyricsHideInLandscape { get => FreeStyle.HideInLandscape; set => FreeStyle.HideInLandscape = value; }
     public FloatingLyricsStyle? SmartLyricsStyle { get; set; }
@@ -52,7 +77,15 @@ public sealed partial class AndroidAppSettings
         }
     }
 
-    internal string ModeName => Mode switch
+    internal LyricsAppearance AppearanceFor(FloatingMode mode) => mode switch
+    {
+        FloatingMode.Smart => SmartStyle,
+        FloatingMode.StatusBar => StatusBarStyle,
+        _ => FreeStyle,
+    };
+
+    internal string ModeName => NameFor(Mode);
+    internal static string NameFor(FloatingMode mode) => mode switch
     {
         FloatingMode.Smart => "智能吸附",
         FloatingMode.StatusBar => "状态栏歌词",
@@ -63,7 +96,8 @@ public sealed partial class AndroidAppSettings
     {
         // Old status-bar profiles could still carry the old auto-anchor bit.
         if (StatusBarLyrics) DesktopLyricsAutoAnchor = false;
-        SmartLyricsStyle ??= FreeStyle with { };
+        FreeStyle.NormalizeAppearance();
+        SmartStyle.NormalizeAppearance();
         StatusBarStyle ??= new();
         StatusBarStyle.Normalize();
     }

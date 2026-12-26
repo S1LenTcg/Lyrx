@@ -11,21 +11,22 @@ if (-not (Test-Path $solutionPath)) {
     throw "未找到 Android 解决方案: $solutionPath"
 }
 
-function Resolve-AndroidSdk {
-    $candidates = @(
-        $env:ANDROID_HOME,
-        $env:ANDROID_SDK_ROOT,
-        "D:\IDE\Android\plugin",
-        (Join-Path $env:LOCALAPPDATA "Android\Sdk")
-    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-
-    foreach ($dir in $candidates) {
-        if ((Test-Path (Join-Path $dir "platforms")) -and (Test-Path (Join-Path $dir "platform-tools"))) {
-            return $dir
-        }
-    }
-    return $null
+# Project policy in AGENTS.md. Never fall back to a second SDK under the user profile.
+$androidSdk = 'D:\Android\Sdk'
+if (!(Test-Path "$androidSdk\platforms") -or !(Test-Path "$androidSdk\platform-tools\adb.exe")) {
+    throw "请检查 D:\Android\Sdk 下的 platforms 和 platform-tools。"
 }
+$env:ANDROID_HOME = $env:ANDROID_SDK_ROOT = $androidSdk
+$env:ANDROID_USER_HOME = $env:ANDROID_EMULATOR_HOME = 'D:\Android\.android'
+$env:ANDROID_AVD_HOME = 'D:\Android\.android\avd'
+$cacheRoot = 'D:\Android\cache\Lyrx'
+foreach ($key in 'GRADLE_USER_HOME','DOTNET_CLI_HOME','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','XDG_CACHE_HOME','TEMP') {
+    if ([Environment]::GetEnvironmentVariable($key) -notmatch '^D:[\\/]') {
+        $folder = New-Item -ItemType Directory -Force -Path (Join-Path $cacheRoot $key)
+        [Environment]::SetEnvironmentVariable($key, $folder.FullName, 'Process')
+    }
+}
+$env:TMP = $env:TEMP
 
 function Resolve-JavaSdk {
     $candidates = @(
@@ -47,15 +48,6 @@ if ($workloads -notmatch "(?m)^\s*android\b") {
     Write-Host "[Lyrx.Android] 未检测到 .NET Android 工作负载 (android workload)。" -ForegroundColor Yellow
     Write-Host "请以【管理员身份】打开 PowerShell 或 CMD，然后运行：" -ForegroundColor Cyan
     Write-Host "    dotnet workload install android" -ForegroundColor White
-    Write-Host ""
-    exit 1
-}
-
-$androidSdk = Resolve-AndroidSdk
-if (-not $androidSdk) {
-    Write-Host ""
-    Write-Host "[Lyrx.Android] 未找到 Android SDK（需包含 platforms 与 platform-tools）。" -ForegroundColor Yellow
-    Write-Host "请设置环境变量 ANDROID_HOME，或在 Android Studio 中安装 Android SDK。" -ForegroundColor Cyan
     Write-Host ""
     exit 1
 }

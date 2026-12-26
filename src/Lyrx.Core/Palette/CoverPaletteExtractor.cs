@@ -109,6 +109,8 @@ public static class CoverPaletteExtractor
         int maxColors, CancellationToken cancellationToken)
     {
         if (opaquePixels.Count == 0) return new(DefaultBackground, DefaultSubdued);
+        if (MeasureDominantColor(colorAlphaWeights, totalVisibleWeight) is not { } anchor)
+            return new(DefaultBackground, DefaultSubdued);
         var pixels = opaquePixels.ToArray();
         int baseK = Math.Clamp(maxColors, 8, 64);
         var results = new List<RgbColor>(EnsembleOffsets.Length);
@@ -116,7 +118,7 @@ public static class CoverPaletteExtractor
         {
             cancellationToken.ThrowIfCancellationRequested();
             int k = Math.Max(4, baseK + off);
-            results.Add(ExtractCore(pixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, k));
+            results.Add(ExtractCore(pixels, colorAlphaWeights, totalVisibleWeight, weightedLightSum, anchor, k));
         }
 
         var labs = results.Select(ToLab).ToArray();
@@ -134,7 +136,8 @@ public static class CoverPaletteExtractor
                 bestIdx = i;
             }
         }
-        return BuildReadingPalette(results[bestIdx]);
+        var background = results[bestIdx];
+        return new(background, BuildSubdued(background));
     }
 
     private static void AccumulatePixel(
@@ -154,11 +157,48 @@ public static class CoverPaletteExtractor
         weightedLightSum += w * l;
     }
 
+    // Measure the visible color mass before quantization. Adjacent hue bands
+    // overlap so small JPEG decoding differences cannot move a whole swatch
+    // across a bucket boundary.
+    private static SwatchNode? MeasureDominantColor(Dictionary<uint, double> weights, double totalWeight)
+    {
+        var support = new (double Area, double Weight, double R, double G, double B)[36];
+        foreach (var (pixel, alpha) in weights)
+        {
+            var (hue, saturation, lightness) = ToHsl((byte)(pixel >> 16), (byte)(pixel >> 8), (byte)pixel);
+            double chroma = (1 - Math.Abs(2 * lightness - 1)) * saturation;
+            if (chroma <= 0.04) continue;
+            double weight = alpha * (chroma - 0.04) / totalWeight
+                * SmoothStep(0.025, 0.085, lightness) * SmoothStep(0.025, 0.085, 1 - lightness);
+            // 10° spacing with a triangular 40° radius, wrapping at red.
+            int center = (int)(hue / 10);
+            for (int i = center - 3; i <= center + 4; i++)
+            {
+                ref var band = ref support[(i + 36) % 36];
+                double overlap = 1 - Math.Abs(hue - 10 * i) / 40;
+                double contribution = weight * overlap;
+                band.Area += alpha * overlap / totalWeight;
+                band.Weight += contribution;
+                band.R += contribution * ((pixel >> 16) & 255);
+                band.G += contribution * ((pixel >> 8) & 255);
+                band.B += contribution * (pixel & 255);
+            }
+        }
+        var peak = support.MaxBy(b => b.Weight)!;
+        // Require both sufficient coverage and chroma. A small logo can have
+        // high chroma, while a broad, almost neutral tint can have high area.
+        if (peak.Area < 0.032 || peak.Weight < 0.014) return null;
+        var color = new RgbColor((byte)Math.Round(peak.R / peak.Weight),
+            (byte)Math.Round(peak.G / peak.Weight), (byte)Math.Round(peak.B / peak.Weight));
+        return MakeSwatchFromColor(color, peak.Area);
+    }
+
     private static RgbColor ExtractCore(
         uint[] opaquePixels,
         Dictionary<uint, double> colorAlphaWeights,
         double totalVisibleWeight,
         double weightedLightSum,
+        SwatchNode anchor,
         int maxColors)
     {
         double coverMeanLightness = weightedLightSum / totalVisibleWeight;
@@ -260,7 +300,7 @@ public static class CoverPaletteExtractor
 
         double chromaticTotalShare = candidates.Sum(c => c.Share);
         if (chromaticTotalShare < 0.030)
-            return DefaultBackground;
+            return MapTone(anchor, coverMeanLightness);
 
         // 5. 大面积主体氛围选色
         SwatchNode? dominant = null;
@@ -281,7 +321,7 @@ public static class CoverPaletteExtractor
         }
 
         if (dominant is not { } dom)
-            return DefaultBackground;
+            return MapTone(anchor, coverMeanLightness);
 
         // 6. 素底 / 同冷暖色系鲜艳主视觉跃迁：
         // 当大面积底色偏灰/素淡 (HctChroma < 22) 且存在占比 >= 3.2%、高色度 (HctChroma >= 36, Sat >= 0.48) 的设计焦点色时：
@@ -316,6 +356,20 @@ public static class CoverPaletteExtractor
             }
         }
 
+        // Preserve a vivid focal accent on a muted background. For competing
+        // swatches, progressively favor the unquantized color as hues diverge.
+        if (winner == dom || anchor.HctChroma >= 22)
+        {
+            double distance = CircularHueDiff(winner.Hue, anchor.Hue);
+            double amount = SmoothStep(5, 30, distance);
+            if (amount > 0)
+                winner = MakeSwatchFromColor(BlendColor(winner.Color, anchor.Color, amount), winner.Share);
+        }
+        return MapTone(winner, coverMeanLightness);
+    }
+
+    private static RgbColor MapTone(SwatchNode winner, double coverMeanLightness)
+    {
         // 7. 分色相感知明度、饱和度与可读性映射（v2 校准：沉稳耐看、无刺眼荧光，黄/金保持通透不发暗绿）
         const double satScale = 1.10;
         double targetSat = winner.Saturation < 0.20
@@ -325,23 +379,21 @@ public static class CoverPaletteExtractor
         if (winner.Hue is >= 62.0 and <= 155.0)
             targetSat = Math.Min(targetSat, 0.80);
 
+        if (targetSat >= 0.25)
+            targetSat = Math.Min(0.86, targetSat * 1.04);
+
         bool isYellowGold = winner.Hue is >= 32.0 and <= 56.0 && winner.Saturation >= 0.55;
         const double minLum = 0.044;
-        double maxLum = isYellowGold ? 0.192 : 0.160;
-        double minWc = isYellowGold ? 4.50 : 5.00;
-
-        if (!isYellowGold && winner.Hue is >= 180.0 and <= 225.0 && winner.Saturation >= 0.18)
-        {
-            double tCyan = SmoothStep(0.16, 0.25, winner.Saturation);
-            maxLum = Math.Max(minLum + 0.02, maxLum - 0.044 * tCyan);
-        }
+        double maxLum = isYellowGold ? 0.125 : 0.115;
 
         double effLight = 0.70 * winner.Lightness + 0.30 * coverMeanLightness;
         double normPos = Math.Clamp(0.12 + 0.95 * effLight + 0.10 * winner.HslChroma, 0.0, 1.0);
         if (winner.Hue is >= 32.0 and <= 56.0 && winner.Saturation >= 0.60)
             normPos = Math.Clamp(normPos + 0.16, 0.0, 1.0);
 
-        double targetLum = Math.Clamp(minLum + (maxLum - minLum) * normPos, minLum, maxLum);
+        // Map the original tone once, before rounding to RGB. Compress the
+        // midtones smoothly while retaining the full range for light covers.
+        double targetLum = minLum + (maxLum - minLum) * Math.Pow(normPos, 1.25);
 
         byte maxAllowedChannel = 235;
         if (winner.Lightness < 0.36)
@@ -354,7 +406,7 @@ public static class CoverPaletteExtractor
 
         double lo = FindLightness(winner.Hue, targetSat, targetLum, maxAllowedChannel);
         var bg = FromHsl(winner.Hue, targetSat, lo);
-        while (WhiteContrast(bg) < minWc && lo > 0.04)
+        while (WhiteContrast(bg) < 5.5 && lo > 0.04)
         {
             lo -= 0.005;
             bg = FromHsl(winner.Hue, targetSat, lo);
@@ -377,30 +429,6 @@ public static class CoverPaletteExtractor
         }
 
         return lo;
-    }
-
-    // 集成选色完成后再统一映射：参考 Inobtenio / Spotify 思路，避免降饱和造成发灰发脏。
-    // 保持（或微幅增强）干净色相的饱和度，改为通过压低亮度到沉稳深色区间来控制刺激度并确保白字对比度 ≥ 5.5。
-    private static CoverReadingPalette BuildReadingPalette(RgbColor bg)
-    {
-        if (bg == DefaultBackground) return new(DefaultBackground, DefaultSubdued);
-
-        var (hue, saturation, _) = ToHsl(bg.R, bg.G, bg.B);
-        double lum = RelativeLuminance(bg);
-        double targetSat = saturation >= 0.25 ? Math.Min(0.86, saturation * 1.04) : saturation;
-        bool isGold = hue is >= 32.0 and <= 56.0 && saturation >= 0.55;
-        double maxLum = isGold ? 0.125 : 0.115;
-        double targetLum = Math.Min(lum > 0.085 ? lum * 0.85 : lum, maxLum);
-
-        double lightness = FindLightness(hue, targetSat, targetLum, 235);
-        bg = FromHsl(hue, targetSat, lightness);
-        while (WhiteContrast(bg) < 5.5 && lightness > 0.04)
-        {
-            lightness -= 0.005;
-            bg = FromHsl(hue, targetSat, lightness);
-        }
-
-        return new CoverReadingPalette(bg, BuildSubdued(bg));
     }
 
     // 每次合并只改变一个质心。保留原索引及遍历顺序，等距时仍取最后一对。

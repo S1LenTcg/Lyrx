@@ -9,8 +9,8 @@
     <RootNamespace>Musebase.Android</RootNamespace>
     <AssemblyName>Lyrx.Android</AssemblyName>
     <ApplicationId>app.lyrx.android</ApplicationId>
-    <ApplicationVersion>10</ApplicationVersion>
-    <ApplicationDisplayVersion>1.1.0-beta.1-fix.5</ApplicationDisplayVersion>
+    <ApplicationVersion>11</ApplicationVersion>
+    <ApplicationDisplayVersion>1.1.0</ApplicationDisplayVersion>
     <ApplicationTitle>Lyrx</ApplicationTitle>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidStoreUncompressedFileExtensions>$(AndroidStoreUncompressedFileExtensions);.ttf;.otf</AndroidStoreUncompressedFileExtensions>
@@ -21,6 +21,14 @@
     <ApplicationTitle>Lyrx Palette</ApplicationTitle>
     <ApplicationDisplayVersion>1.1.0-palette.2.4.4</ApplicationDisplayVersion>
     <DefineConstants>$(DefineConstants);LYRX_PALETTE_PREVIEW</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(LyrxOverlayPreview)' == 'true'">
+    <ApplicationId>app.lyrx.overlaytest</ApplicationId>
+    <ApplicationTitle>Lyrx Overlay</ApplicationTitle>
+    <ApplicationVersion>20</ApplicationVersion>
+    <ApplicationDisplayVersion>1.1.0-overlay.11</ApplicationDisplayVersion>
+    <DefineConstants>$(DefineConstants);LYRX_OVERLAY_PREVIEW</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">

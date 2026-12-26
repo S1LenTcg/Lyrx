@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Lyrx.Windows'">
     <Compile Include="$(MSBuildThisFileDirectory)WindowChecks.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)SettingsChecks.cs" />
   </ItemGroup>
 </Project>

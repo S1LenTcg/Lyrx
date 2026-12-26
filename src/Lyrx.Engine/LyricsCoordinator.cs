@@ -380,6 +380,14 @@ public sealed class LyricsCoordinator : IDisposable
             }
         }
 
+        // An untranslated cache hit is still valid for the current recording.
+        // Keep it visible during the optional provider recheck, after any server ad check.
+        if (!forceRefresh && fallbackCached is not null)
+        {
+            SetCurrentLyrics(fallbackCached, trackKey);
+            _lastLineIndex = int.MinValue;
+        }
+
         var cts = new CancellationTokenSource();
         _searchCts = cts;
         RaiseStatus(new LyricsStatus(LyricsStatusKind.Searching, track.ToString()));
@@ -443,7 +451,7 @@ public sealed class LyricsCoordinator : IDisposable
                 return;
             }
             var restoredFromFallback = false;
-            if (CurrentLyrics is null && fallbackCached is not null)
+            if (fallbackCached is not null && ReferenceEquals(CurrentLyrics, fallbackCached))
             {
                 SetCurrentLyrics(fallbackCached, trackKey);
                 _lastLineIndex = int.MinValue;
@@ -524,7 +532,7 @@ public sealed class LyricsCoordinator : IDisposable
         catch (Exception e)
         {
             Log?.Invoke($"[search] 异常: {e.GetType().Name}: {e.Message}");
-            if (forceRefresh || CurrentLyrics is null) RestoreAfterMiss();
+            if (forceRefresh || CurrentLyrics is null || ReferenceEquals(CurrentLyrics, fallbackCached)) RestoreAfterMiss();
         }
     }
 

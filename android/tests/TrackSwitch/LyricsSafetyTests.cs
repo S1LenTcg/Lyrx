@@ -108,6 +108,22 @@ internal static class LyricsSafetyTests
             await enabled.Finished.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Check(Current() == "second edit" && Cached("Delayed") == "other recording" &&
                 !await engine.UseLyricsAsync(pendingTarget, selected), "cancelled refresh does not remove or misapply lyrics");
+
+            var slow = new Provider { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+            engine.TargetLanguage = "ZH";
+            engine.SetSearchService(new LyricsSearchService(slow));
+            cache.Set("Cached intro", "Artist", new Lyrics([new("cached original", 1)]));
+            Play("Cached intro");
+            // Advance to a real position after the repeated 3000 ms handover sample.
+            player.Report(player.Now + 2000, "Cached intro", 2100, player.Now + 2000);
+            dispatcher.Tick();
+            Check(slow.Calls == 1 && Current() == "cached original", "bilingual lookup keeps the cached recording");
+            Check(engine.CurrentState.LineContent == "cached original",
+                "cached original is visible while waiting for a bilingual result");
+            Play("Two");
+            slow.Gate.SetResult();
+            await slow.Finished.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Check(Current() == "second edit", "cancelled bilingual recheck never replaces the new track");
         }
         finally
         {

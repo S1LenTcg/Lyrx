@@ -277,6 +277,8 @@ internal static class Program
                 settingsWindow = new ClassicSettingsWindow(
                     settings,
                     nowPlaying.GetAvailableSources(),
+                    () => coordinator.CurrentTrack,
+                    () => lyricsWindow!.SettingsCover(),
                     CurrentTrackSummary,
                     () => coordinator.ManualOffsetSeconds,
                     AdjustOffset,
@@ -286,6 +288,7 @@ internal static class Program
                     ExportLrc,
                     () => coordinator.MarkWrongLyrics(),
                     onFontChanged: font => lyricsWindow?.ApplyLyricsFont(font),
+                    onPaletteChanged: () => lyricsWindow?.ApplyActivePalette(),
                     onChanged: () =>
                     {
                         nowPlaying.SetSource(settings.PlaybackSource, settings.IncludeBrowsers, settings.PreferredSources);
@@ -295,6 +298,7 @@ internal static class Program
                         lyricsWindow?.ReloadLyricsDisplay();
                     });
                 if (lyricsWindow is { IsLoaded: true }) settingsWindow.Owner = lyricsWindow;
+                settingsWindow.Closed += (_, _) => settingsWindow = null;
                 settingsWindow.Show();
             }
 

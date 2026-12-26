@@ -22,6 +22,14 @@ internal static class WindowChecks
         var player = new NowPlayingService();
         using var engine = new LyricsCoordinator(player, new WpfEngineDispatcher(app.Dispatcher)) { TargetLanguage = "zh" };
         var window = new ClassicLyricsWindow(engine, player, settings, _ => {}, () => {}, () => {});
+        if (covers.FirstOrDefault() == "--settings-only")
+        {
+            SettingsChecks.Run(covers.Skip(1).FirstOrDefault());
+            window.CheckPaletteSelection();
+            return;
+        }
+        SettingsChecks.Run(covers.FirstOrDefault());
+        window.CheckPaletteSelection();
         window.CheckDesktopLayout(covers);
         SearchWindow.CheckCorrection(app.Dispatcher);
     }
@@ -314,7 +322,7 @@ internal sealed partial class ClassicLyricsWindow
                 RenderLyrics();
                 _activeIndex = 5;
                 _settings.ClassicBackgroundMode = "dynamic";
-                (_coverBackground,_coverSubdued) = ClassicLyricsPalette.FromCover(bitmap);
+                _coverColors = ClassicLyricsPalette.ExtractBoth(bitmap);
                 ApplyActivePalette();
                 root.UpdateLayout();
                 FollowActiveLine(false);
@@ -333,8 +341,8 @@ internal sealed partial class ClassicLyricsWindow
                     CancelCoverLoad();
                     ApplyPreparedCover(prepared, _track, _coverGeneration, false, CancellationToken.None);
                     Pump(700);
-                    Require(((SolidColorBrush)_panel.Background).Color == prepared.Background, "cover did not settle");
-                    Console.WriteLine($"Preview {i+1}: {prepared.Background}");
+                    Require(((SolidColorBrush)_panel.Background).Color == prepared.Colors.Current.Background, "cover did not settle");
+                    Console.WriteLine($"Preview {i+1}: {prepared.Colors.Current.Background}");
                     Render($"cover-{i+1:D2}",width,height);
                 }
                 _cover.Source = bitmap;
@@ -480,7 +488,7 @@ internal sealed partial class ClassicLyricsWindow
             byte[] px = [c.B, c.G, c.R, 255];
             var coverBmp = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, px, 4);
             lastExpected = ClassicLyricsPalette.FromCover(coverBmp);
-            (_coverBackground, _coverSubdued) = lastExpected;
+            _coverColors = ClassicLyricsPalette.ExtractBoth(coverBmp);
             ApplyActivePalette();
 
             // Simulate an interrupted mid-transition frame (45ms into 600ms fade) and verify zero white flash
@@ -531,7 +539,7 @@ internal sealed partial class ClassicLyricsWindow
         ApplyPreparedCover(late, oldTrack, _coverGeneration, false, CancellationToken.None);
         ApplyPreparedCover(late, track, _coverGeneration, false, new CancellationToken(true));
         if (_cover.Source != latest.Bitmap || _coverBytes != bytes || !_coverFromSmtc ||
-            _coverBackground != latest.Background || _coverSubdued != latest.Subdued)
+            _coverColors != latest.Colors)
             throw new InvalidOperationException("Late cover replaced current artwork or colors");
         var cancelled = new CancellationToken(true);
         try
@@ -541,7 +549,7 @@ internal sealed partial class ClassicLyricsWindow
         }
         catch (OperationCanceledException e) when (e.CancellationToken == cancelled) { }
         ResetCoverPalette();
-        if ((_coverBackground, _coverSubdued) != ClassicLyricsPalette.FromCover(null))
+        if (_coverColors.Current != ClassicLyricsPalette.FromCover(null) || _coverColors.Legacy != ClassicLyricsPalette.FromCoverLegacy(null))
             throw new InvalidOperationException("Missing cover did not restore dynamic fallback");
         Console.WriteLine("PASS: background decode, limits, cancellation, stale cover rejection and fallback");
     }

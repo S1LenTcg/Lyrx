@@ -8,19 +8,32 @@ namespace Musebase.Android.UI;
 
 internal static partial class SettingsSheetDialog
 {
-    private static (View View, Action Refresh) BuildFloatingLyrics(Activity ctx, LyrxApp app,
-        Dialog dialog, Action<bool> enable, Action openStatusBar)
+    private static (View Home, View Page, Action Refresh) BuildFloatingLyrics(Activity ctx, LyrxApp app,
+        Dialog dialog, Action<bool> enable, Action<SubPage> openPage, FrameLayout calibration, Action syncCalibration,
+        LinearLayout font, LinearLayout position, LinearLayout highlight)
     {
         var settings = app.Settings;
         var group = new LinearLayout(ctx) { Orientation = Orientation.Vertical };
-        group.AddView(CreateGroupHeader(ctx, "悬浮歌词"));
-        var (preview, refreshPreview) = BuildDesktopPreviewCard(ctx, app);
-        group.AddView(preview, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        var page = new LinearLayout(ctx) { Orientation = Orientation.Vertical };
+        var controls = new LinearLayout(ctx) { Orientation = Orientation.Vertical };
+        var (preview, refreshDesktop) = BuildDesktopPreviewCard(ctx, app);
+        var margin = UiHelpers.Dp(ctx, 21);
+        calibration.AddView(preview, new FrameLayout.LayoutParams(
+            Fill, UiHelpers.Dp(ctx, ctx.Resources!.Configuration!.ScreenHeightDp < 550 ? 82 : 150))
+            { LeftMargin = margin, RightMargin = margin });
+        dialog.Window!.DecorView!.LayoutChange += (_, e) =>
         {
-            BottomMargin = UiHelpers.Dp(ctx, 10),
-        });
-        var card = CreateCard(ctx);
+            if (e.Bottom - e.Top == e.OldBottom - e.OldTop) return;
+            var height = UiHelpers.Dp(ctx, e.Bottom - e.Top < UiHelpers.Dp(ctx, 550) ? 82 : 150);
+            var lp = preview.LayoutParameters!;
+            if (lp.Height == height) return;
+            lp.Height = height;
+            preview.LayoutParameters = lp;
+        };
+        var strip = new FrameLayout(ctx);
+        calibration.AddView(strip, new FrameLayout.LayoutParams(Fill, Wrap));
+        var (refreshStatus, playDemo) = BuildStatusPreview(ctx, app, strip);
+        var card = CreateSection(ctx);
         group.AddView(card);
         Action<bool>? syncSwitch = null;
         var (toggle, setEnabled) = CreateToggleSwitch(ctx, settings.DesktopLyricsEnabled, value =>
@@ -30,15 +43,22 @@ internal static partial class SettingsSheetDialog
         });
         syncSwitch = setEnabled;
         toggle.ContentDescription = "启用悬浮歌词";
-        card.AddView(CreateSettingRow(ctx, "启用悬浮歌词",
-            "离开 Lyrx 后显示 · 可从通知或快捷磁贴关闭", toggle));
-        card.AddView(MakeHairline(ctx, 12));
-        var controls = new LinearLayout(ctx) { Orientation = Orientation.Vertical };
+        card.AddView(CreateSettingRow(ctx, "桌面歌词", "离开 Lyrx 后显示", toggle));
+        controls.SetPadding(0, UiHelpers.Dp(ctx, 10), 0, 0);
         card.AddView(controls);
-        var waitingForAccess = false;
+        var (entry, summary) = ValueRow(ctx, "样式与行为", () => openPage(SubPage.Floating));
+        card.AddView(entry);
+        var access = new LinearLayout(ctx) { Orientation = Orientation.Vertical };
+        card.AddView(access);
+        var smartRequested = false;
 
         void RequestAccess()
         {
+            if (DesktopLyricsAccessibilityService.IsConnected)
+            {
+                AccessChanged();
+                return;
+            }
             using var consent = new AlertDialog.Builder(ctx);
             consent.SetTitle(Resource.String.desktop_lyrics_auto_anchor);
             consent.SetMessage(Resource.String.desktop_lyrics_auto_anchor_disclosure);
@@ -49,7 +69,7 @@ internal static partial class SettingsSheetDialog
                 {
                     using var intent = new Intent(global::Android.Provider.Settings.ActionAccessibilitySettings);
                     ctx.StartActivity(intent);
-                    waitingForAccess = true;
+                    smartRequested = true;
                 }
                 catch (ActivityNotFoundException)
                 {
@@ -61,125 +81,90 @@ internal static partial class SettingsSheetDialog
 
         void ChooseMode(string id)
         {
-            waitingForAccess = false;
             var mode = Enum.Parse<FloatingMode>(id);
-            if (mode == FloatingMode.Smart && !DesktopLyricsAccessibilityService.IsConnected)
-            {
-                // Keep the current mode until Android confirms a successful connection.
-                Refresh();
-                RequestAccess();
-                return;
-            }
-            app.SetFloatingMode(mode);
+            smartRequested = mode == FloatingMode.Smart && !DesktopLyricsAccessibilityService.IsEnabled(ctx);
+            // Keep the working overlay until permission is granted. Opening Android
+            // settings is always an explicit action, never a side effect of selection.
+            if (!smartRequested) app.SetFloatingMode(mode);
             Refresh();
         }
 
+        void RefreshPreview()
+        {
+            var style = settings.AppearanceFor(settings.Mode);
+            var detail = style.Capsule ? "半透明胶囊" : "无框描边";
+            summary.Text = $"{style.FontSp} sp · {detail}";
+            if (settings.StatusBarLyrics) refreshStatus();
+            else refreshDesktop();
+        }
         void Refresh()
         {
-            refreshPreview();
             controls.RemoveAllViews();
             controls.AddView(CreateSegmentedControl(ctx,
                 [(nameof(FloatingMode.Free), "自由悬浮"), (nameof(FloatingMode.Smart), "智能吸附"),
-                 (nameof(FloatingMode.StatusBar), "状态栏歌词")], settings.Mode.ToString(), ChooseMode));
-            if (settings.Mode == FloatingMode.StatusBar)
+                 (nameof(FloatingMode.StatusBar), "状态栏歌词")], settings.Mode.ToString(), ChooseMode, desktopModes: true));
+            strip.Visibility = settings.StatusBarLyrics ? ViewStates.Visible : ViewStates.Gone;
+            preview.Visibility = settings.StatusBarLyrics ? ViewStates.Gone : ViewStates.Visible;
+            syncCalibration();
+            page.RemoveAllViews();
+            font.RemoveAllViews();
+            position.RemoveAllViews();
+            highlight.RemoveAllViews();
+            access.RemoveAllViews();
+            if ((smartRequested || settings.Mode == FloatingMode.Smart) && !DesktopLyricsAccessibilityService.IsConnected)
             {
-                var style = settings.StatusBarStyle;
-                var (row, _) = CreateNavSummaryRow(ctx, "外观、逐字颜色与位置",
-                    $"{style.FontSp} sp · 宽度 {style.WidthPercent}% · 顶部间距 {style.GapDp} dp", openStatusBar);
-                controls.AddView(row);
-                return;
+                var granted = DesktopLyricsAccessibilityService.IsEnabled(ctx);
+                var (row, _) = CreateNavSummaryRow(ctx, granted ? "智能吸附正在连接" : "开启智能吸附权限",
+                    granted ? "已授权，连接后自动生效。点此检查系统设置"
+                        : settings.Mode == FloatingMode.Smart ? "无障碍服务已关闭，点此重新开启"
+                        : $"点此授权，开启前继续使用{settings.ModeName}", RequestAccess);
+                access.AddView(row);
             }
-
-            controls.AddView(MakeHairline(ctx, 12));
-            if (settings.Mode == FloatingMode.Free)
-            {
-                var (lockToggle, _) = CreateToggleSwitch(ctx, settings.DesktopLyricsPositionLocked,
-                    app.SetDesktopLyricsPositionLocked);
-                lockToggle.ContentDescription = "锁定歌词位置";
-                controls.AddView(CreateSettingRow(ctx, "锁定歌词位置", settings.DesktopLyricsPositionLocked
-                    ? "触摸穿透，可从通知解锁" : "上下拖动调整位置，长按歌词打开菜单", lockToggle));
-            }
-            else if (!DesktopLyricsAccessibilityService.IsConnected)
-            {
-                var (row, _) = CreateNavSummaryRow(ctx, "开启智能吸附权限",
-                    "需先在系统无障碍设置中开启 Lyrx", RequestAccess);
-                controls.AddView(row);
-            }
-            else
-            {
-                controls.AddView(CreateGroupHeader(ctx, "长句跟随播放滚动，空间不足时收起译文、缩小字号", 0));
-            }
-            AddFloatingAppearance(ctx, controls, settings, refreshPreview);
+            AddAppearanceControls(ctx, page, app, RefreshPreview, playDemo, openPage, font, position, highlight);
+            RefreshPreview();
         }
 
         void EnabledChanged(bool enabled)
         {
             setEnabled(enabled);
-            refreshPreview();
+            RefreshPreview();
         }
         void LockedChanged(bool _) => Refresh();
         void AccessChanged()
         {
-            if (waitingForAccess && DesktopLyricsAccessibilityService.IsConnected)
+            if (smartRequested && DesktopLyricsAccessibilityService.IsEnabled(ctx))
             {
-                waitingForAccess = false;
+                smartRequested = false;
                 app.SetFloatingMode(FloatingMode.Smart);
             }
             Refresh();
         }
+        void OnVisibilityChanged()
+        {
+            if (app.HasVisibleActivity && (smartRequested || settings.Mode == FloatingMode.Smart))
+                AccessChanged();
+        }
+        void CoverChanged()
+        {
+            if (calibration.IsShown && settings.AppearanceFor(settings.Mode) is { Karaoke: true, ColorMode: "cover" })
+                RefreshPreview();
+        }
+        app.NowPlaying.ArtworkChanged += CoverChanged;
+        app.NowPlaying.CoverHighlightChanged += CoverChanged;
+        app.ActivityVisibilityChanged += OnVisibilityChanged;
         app.DesktopLyricsEnabledChanged += EnabledChanged;
         app.DesktopLyricsPositionLockedChanged += LockedChanged;
         DesktopLyricsAccessibilityService.ConnectionChanged += AccessChanged;
         dialog.DismissEvent += (_, _) =>
         {
+            app.NowPlaying.ArtworkChanged -= CoverChanged;
+            app.NowPlaying.CoverHighlightChanged -= CoverChanged;
+            app.ActivityVisibilityChanged -= OnVisibilityChanged;
             app.DesktopLyricsEnabledChanged -= EnabledChanged;
             app.DesktopLyricsPositionLockedChanged -= LockedChanged;
             DesktopLyricsAccessibilityService.ConnectionChanged -= AccessChanged;
         };
         Refresh();
-        return (group, Refresh);
-    }
-
-    private static void AddFloatingAppearance(Activity ctx, LinearLayout controls,
-        AndroidAppSettings settings, Action refreshPreview)
-    {
-        var style = settings.DesktopStyle;
-        void Save()
-        {
-            settings.Save();
-            refreshPreview();
-        }
-        void Choice(string title, (string Id, string Label)[] choices, string current, Action<string> set)
-        {
-            controls.AddView(MakeHairline(ctx, 11));
-            controls.AddView(CreateGroupHeader(ctx, title, 0));
-            controls.AddView(CreateSegmentedControl(ctx, choices, current, id => { set(id); Save(); }));
-        }
-        Choice("背景样式", [("plain", "无框描边"), ("capsule", "半透明胶囊")],
-            style.Capsule ? "capsule" : "plain", id => style.Capsule = id == "capsule");
-        Choice("歌词字号", [("compact", "紧凑"), ("normal", "标准"), ("large", "偏大")],
-            style.TextSize, id => style.TextSize = id);
-
-        void Toggle(string title, bool value, Action<bool> set)
-        {
-            var (toggle, _) = CreateToggleSwitch(ctx, value, enabled => { set(enabled); Save(); });
-            toggle.ContentDescription = title;
-            controls.AddView(MakeHairline(ctx, 12));
-            controls.AddView(CreateSettingRow(ctx, title, null, toggle));
-        }
-        Toggle("显示译文", style.ShowTranslation ?? settings.ShowTranslation, value => style.ShowTranslation = value);
-        if (settings.Mode == FloatingMode.Smart)
-        {
-            var (fallback, _) = CreateToggleSwitch(ctx, settings.SmartStatusBarFallback, value =>
-            {
-                settings.SmartStatusBarFallback = value;
-                Save();
-            });
-            fallback.ContentDescription = "空间不足时使用状态栏歌词";
-            controls.AddView(MakeHairline(ctx, 12));
-            controls.AddView(CreateSettingRow(ctx, "空间不足时使用状态栏歌词",
-                "沿用状态栏位置，可能遮住页面内容。关闭后无空位时隐藏", fallback));
-        }
-        Toggle("横屏时自动隐藏", style.HideInLandscape, value => style.HideInLandscape = value);
+        return (group, page, Refresh);
     }
 }

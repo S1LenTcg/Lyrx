@@ -64,10 +64,12 @@ internal sealed class StatusBarLyricsOverlay
 
     internal void Render(PlaybackViewState state, StatusBarLyricsOptions style)
     {
+        // Artwork can arrive after the line or change while the strip stays attached.
+        if (_attached && style is { Karaoke: true, ColorMode: "cover" }) _view.ApplyColors(style);
         var line = StatusBarLine.From(state, style);
         if (_attached && line.Text == _line?.Text && _lineStart == state.LineStartedAt
             && line.Span == _line.Span && line.Duration == _line.Duration
-            && line.LeadingSpaces == _line.LeadingSpaces
+            && line.LeadingSpaces == _line.LeadingSpaces && line.EstimateHighlight == _line.EstimateHighlight
             && (line.Marks == _line.Marks || (line.Marks is not null && _line.Marks is not null
                 && line.Marks.SequenceEqual(_line.Marks)))) return;
         if (!_attached)

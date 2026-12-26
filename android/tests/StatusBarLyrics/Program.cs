@@ -32,10 +32,14 @@ Check(timeline.PositionAt(0.5) == 6); // seek backwards
 var rtl = StatusBarTimeline.Create(line, i => 48 - Boundary(i))!;
 Check(rtl.PositionAt(1) == 36 && rtl.PositionAt(4) == 0);
 Check(StatusBarTimeline.Create(line, i => i == 1 ? 30 : Boundary(i)) == null);
-Check(StatusBarTimeline.Create(line with { Marks = null }, Boundary) == null);
-Check(StatusBarTimeline.Create(line with { Marks = [new(0, 0)] }, Boundary) == null);
-Check(StatusBarTimeline.Create(line with { Marks = [new(3, 2), new(4, 1)] }, Boundary) == null);
-Check(StatusBarTimeline.Create(line with { Marks = [new(4, double.NaN)] }, Boundary) == null);
+var estimated = StatusBarTimeline.Create(line with { Marks = null }, Boundary)!;
+Check(estimated.PositionAt(8d / 3) == 12 && estimated.PositionAt(16d / 3) == 28);
+Check(estimated.PositionAt(8) == 48 && estimated.PositionAt(0) == 0);
+Check(StatusBarTimeline.Create(line with { Marks = [new(0, 0)] }, Boundary)?.PositionAt(8) == 48);
+Check(StatusBarTimeline.Create(line with { Marks = [new(3, 2), new(4, 1)] }, Boundary)?.PositionAt(8) == 48);
+Check(StatusBarTimeline.Create(line with { Marks = [new(4, double.NaN)] }, Boundary)?.PositionAt(8) == 48);
+Check(StatusBarTimeline.Create(line with { Marks = null, Span = 0 }, Boundary) == null);
+Check(StatusBarTimeline.Create(StatusBarLine.Original(state with { Karaoke = null }), Boundary) == null);
 var incomplete = StatusBarTimeline.Create(line with { Marks = [new(4, 2)] }, Boundary)!;
 Check(incomplete.PositionAt(3) == 38 && incomplete.PositionAt(5) == 48);
 var duplicate = StatusBarTimeline.Create(line with { Marks = [new(3, 1), new(4, 1), new(6, 3)] }, Boundary)!;
@@ -43,6 +47,14 @@ Check(duplicate.PositionAt(1) == 28 && duplicate.PositionAt(2) == 38);
 options.PreferTranslation = true;
 var translated = StatusBarLine.From(state, options);
 Check(translated.Text == "Starlight" && translated.Marks == null);
+Check(StatusBarTimeline.Create(translated, i => i) == null);
+options.SelectContent("karaoke");
+Check(!options.PreferTranslation && StatusBarLine.From(state, options).Text == line.Text);
+options.SelectContent("original");
+Check(StatusBarTimeline.Create(StatusBarLine.From(state, options), Boundary) == null);
+options.SelectContent("karaoke");
+options.SelectContent("translation");
+Check(options.PreferTranslation && options.Karaoke);
 Check(StatusBarLine.From(state with { LineTranslation = " " }, options).Marks != null);
 options.Karaoke = false;
 Check(StatusBarLine.From(state with { LineTranslation = null }, options).Marks == null);
@@ -69,7 +81,7 @@ var settings = Load("""
      "statusBarStyle":{"widthPercent":81,"gapDp":3}}
     """);
 Check(settings.Mode == FloatingMode.StatusBar && !settings.DesktopLyricsAutoAnchor);
-Check(settings.StatusBarStyle.HighlightRgb == 0x5BFFB3);
+Check(settings.StatusBarStyle.ColorMode == "cover" && settings.StatusBarStyle.HighlightRgb == 0x80AEFF);
 Check(settings.SmartStyle == settings.FreeStyle && settings.SmartStyle.ShowTranslation == false);
 settings.Mode = FloatingMode.Smart;
 settings.DesktopStyle.Capsule = false;
@@ -91,6 +103,76 @@ foreach (var color in new[] { -1, 0, 0xFFFFFF, 0x1000000 })
     Check(style.HighlightRgb == (color is 0 or 0xFFFFFF ? color : StatusBarLyricsOptions.DefaultHighlight));
 }
 Console.WriteLine("PASS: legacy migration, independent mode preferences, RGB validation and persistence");
+
+var profiles = Load("""
+    {"desktopLyricsTextSize":"compact","desktopLyricsPositionLocked":true,
+     "smartLyricsStyle":{"textSize":"large","showTranslation":false,"hideInLandscape":true},
+     "statusBarStyle":{"preferTranslation":true,"widthPercent":64,"offsetDp":15,"gapDp":9}}
+    """);
+Check(profiles.FreeStyle.FontSizes == (14, 11) && profiles.SmartStyle.FontSizes == (19, 15));
+Check(!profiles.FreeStyle.Karaoke && !profiles.SmartStyle.Karaoke && profiles.StatusBarStyle.Karaoke);
+var source = profiles.AppearanceFor(FloatingMode.Free);
+source.FontSp = 17;
+source.Weight = 600;
+source.Karaoke = source.Capsule = true;
+source.Opacity = 72;
+source.HighlightRgb = 0x123456;
+source.CopyAppearanceTo(profiles.AppearanceFor(FloatingMode.Smart));
+Check(profiles.StatusBarStyle.FontSp == 12 && profiles.StatusBarStyle.Opacity == 100);
+source.CopyAppearanceTo(profiles.AppearanceFor(FloatingMode.StatusBar));
+source.FontSp = 13;
+profiles = Load(JsonSerializer.Serialize(profiles, json));
+Check(profiles.FreeStyle.FontSp == 13 && profiles.DesktopLyricsPositionLocked);
+Check(profiles.SmartStyle is { FontSp: 17, ShowTranslation: false, HideInLandscape: true });
+Check(profiles.StatusBarStyle is { FontSp: 17, PreferTranslation: true, WidthPercent: 64, OffsetDp: 15, GapDp: 9 });
+foreach (var mode in Enum.GetValues<FloatingMode>())
+    Check(profiles.AppearanceFor(mode) is { Weight: 600, Karaoke: true, Capsule: true, Opacity: 72, HighlightRgb: 0x123456 });
+var invalid = Load("""
+    {"desktopLyricsTextSize":"400","desktopLyricsOpacity":2,"desktopLyricsHighlightRgb":-1,
+     "smartLyricsStyle":{"textSize":"-1","weight":1010,"opacity":110}}
+    """);
+Check(invalid.FreeStyle is { FontSp: 20, Opacity: 30, HighlightRgb: LyricsAppearance.DefaultHighlight });
+Check(invalid.SmartStyle is { FontSp: 10, Weight: 500, Opacity: 100 });
+Console.WriteLine("PASS: shared styles, selective copying, preserved behavior and bounded settings");
+
+var legacyColors = Load("""
+    {"desktopLyricsHighlightRgb":6029235,"smartLyricsStyle":{"highlightRgb":66051},
+     "statusBarStyle":{"highlightRgb":0,"unsungBrightness":180}}
+    """);
+Check(legacyColors.FreeStyle.ColorMode == "cover");
+Check(legacyColors.FreeStyle.Colors(null) == (0x80AEFF, 0x80AEFF));
+Check(legacyColors.FreeStyle.Colors(0xFACE80) == (0xFACE80, 0xFACE80));
+Check(legacyColors.SmartStyle.Colors(0xFACE80) == (0x010203, 0x010203));
+Check(legacyColors.StatusBarStyle.Colors(null) == (0, 0) && legacyColors.StatusBarStyle.UnsungBrightness == 100);
+foreach (var mode in new[] { "dusk", "sunset" })
+{
+    legacyColors.SmartStyle.HighlightMode = mode;
+    legacyColors.SmartStyle.UnsungBrightness = 57;
+    legacyColors.SmartStyle.CopyAppearanceTo(legacyColors.FreeStyle);
+    legacyColors.FreeStyle.CopyAppearanceTo(legacyColors.StatusBarStyle);
+    var reloaded = Load(JsonSerializer.Serialize(legacyColors, json));
+    foreach (var target in Enum.GetValues<FloatingMode>())
+    {
+        var targetAppearance = reloaded.AppearanceFor(target);
+        var colors = targetAppearance.Colors(0xFFFFFF);
+        Check(targetAppearance.ColorMode == mode && targetAppearance.UnsungBrightness == 57);
+        Check(colors.Start != colors.End && colors == targetAppearance.Colors(null));
+    }
+}
+var explicitSolid = Load("""
+    {"desktopLyricsHighlightMode":"solid","desktopLyricsHighlightRgb":6029235,"desktopLyricsUnsungBrightness":0}
+    """);
+Check(explicitSolid.FreeStyle.Colors(0x112233) == (0x5BFFB3, 0x5BFFB3) && explicitSolid.FreeStyle.UnsungBrightness == 45);
+Console.WriteLine("PASS: cover fallback, legacy and explicit solid colors, gradients and unsung brightness");
+
+const string component = "app.lyrx.android.DesktopLyricsAccessibilityService";
+const string preview = "app.lyrx.overlaytest";
+Check(SmartAccess.ContainsService("other/other.Reader:" + preview + "/" + component, preview, component));
+Check(SmartAccess.ContainsService("app.lyrx.android/.DesktopLyricsAccessibilityService", "app.lyrx.android", component));
+Check(!SmartAccess.ContainsService("app.lyrx.android/" + component, preview, component));
+Check(!SmartAccess.ContainsService(preview + "/other.Reader", preview, component));
+Check(!SmartAccess.ContainsService(null, preview, component));
+Console.WriteLine("PASS: accessibility grant matches the exact package and service even before binding");
 
 // K70 Ultra, 1220 x 2712. Expanded title, search field and the first settings rows.
 AnchorObstacle[] rows = [
@@ -150,10 +232,67 @@ AnchorObstacle[] feed = [new(0, 138, 1220, 311), new(0, 296, 1220, 420),
     new(0, 420, 1220, 789), new(0, 789, 1220, 1193)];
 var dense = area.Choose(feed, expanded.Y, true, status, Height);
 Check(dense == new SmartPlacement(SmartStage.StatusBar, 0, 304, 1220, 75));
+var editing = feed.ToArray();
+editing[1] = editing[1] with { IsTextInput = true };
+Check(area.Choose(editing, null, true, status, Height).Stage == SmartStage.Hidden);
+Check(!area.CanRetain(dense, editing, true, status));
+editing[1] = editing[1] with { Top = dense.Y + dense.Height };
+Check(area.Choose(editing, null, true, status, Height) == dense);
+Check(area.CanRetain(dense, editing, true, status));
+Console.WriteLine("PASS: smart fallback clears overlapping editors and resumes at a safe boundary");
 Check(area.Choose(feed, null, true, null, Height).Stage == SmartStage.Hidden);
 Check((area with { Bottom = 360, Limit = 350 }).Choose(feed, null, true, status, Height).Stage == SmartStage.Hidden);
 Check((area with { Right = 200 }).Choose([], null, true, status, Height).Stage == SmartStage.Hidden);
 Check(area.Choose(rows, dense.Y, true, status, Height) == expanded);
+Check(area.Choose([], expanded.Y, true, status, Height) == expanded);
+var settling = new SmartPlacementStability();
+var wx = new SmartArea(0, 136, 1080, 2337, 266, true, 1056, 2.625f);
+var viewport = new AnchorObstacle(0, 266, 1080, 2337);
+Check(LyricsAnchor.IsPageBody(0, 266, 1080, 2071, 1080, 2400, 472));
+Check(LyricsAnchor.ReserveListViewport("android.widget.ListView", true));
+Check(LyricsAnchor.ReserveListViewport("androidx.recyclerview.widget.RecyclerView", true));
+Check(!LyricsAnchor.ReserveListViewport("android.widget.ListView", false));
+Check(!LyricsAnchor.ReserveListViewport("android.webkit.WebView", true));
+foreach (int rowY in new[] { 266, 410, 630, 500, 266 })
+{
+    AnchorObstacle[] pulled = [new(0,136,1080,266), viewport, new(0,rowY,1080,rowY+152)];
+    Check(wx.Choose(pulled, null, true, status, Height).Stage == SmartStage.StatusBar);
+}
+Console.WriteLine("PASS: a full scrolling list keeps its viewport during WeChat pull and rebound");
+var scrolling = new SmartPlacementStability();
+var pull = new SmartPlacementStability();
+foreach (int ms in new[] { 0, 550, 1352, 2083, 2499 })
+    Check(pull.Resolve(dense, expanded, true, ms, listWindow: true) == dense);
+Check(pull.Resolve(dense, expanded, true, 2500, listWindow: true) == expanded);
+Check(pull.Resolve(dense, expanded, false, 2501, listWindow: true) == expanded);
+Console.WriteLine("PASS: delay same-list expansion through a prolonged pull and resume after release");
+for (int ms = 0; ms <= 3000; ms += 250)
+    Check(scrolling.Resolve(dense, expanded, true, ms, ms) == dense);
+Check(scrolling.Resolve(dense, expanded, true, 3649, 3000) == dense && scrolling.DelayMs == 1);
+Check(scrolling.Resolve(dense, expanded, true, 3650, 3000) == expanded);
+Check(scrolling.Resolve(expanded, dense, false, 3651, 3651) == dense);
+Console.WriteLine("PASS: active list scrolling defers promotion, never defers an unsafe placement");
+Check(!area.CanRetain(expanded, feed, true, status));
+Check(!area.CanRetain(expanded, rows, false, status));
+Check(!area.CanRetain(dense, rows, true, null));
+Check(area.CanRetain(dense, rows, true, status));
+for (int ms = 0; ms < 5000; ms += 500)
+{
+    Check(settling.Resolve(dense, expanded, true, ms) == dense);
+    Check(settling.Resolve(dense, dense, false, ms + 250) == dense && settling.DelayMs == 0);
+}
+Check(settling.Resolve(dense, expanded, true, 5000) == dense);
+// API 36 emulator: a queued update closed the gap 520 ms after opening.
+// The previous 420 ms timeout flashed the two-line panel for 98 ms.
+Check(settling.Resolve(dense, expanded, true, 5422) == dense);
+Check(settling.Resolve(dense, dense, false, 5520) == dense && settling.DelayMs == 0);
+Check(settling.Resolve(dense, expanded, true, 6000) == dense);
+Check(settling.Resolve(dense, expanded, true, 6649) == dense && settling.DelayMs == 1);
+Check(settling.Resolve(dense, expanded, true, 6650) == expanded && settling.DelayMs == 0);
+Check(settling.Resolve(expanded, dense, false, 6651) == dense);
+var compactSlot = area.Choose(smallGap, null, true, status, Height);
+Check(settling.Resolve(compactSlot, expanded, true, 7000) == compactSlot && settling.DelayMs == 420);
+Console.WriteLine("PASS: alternating gaps, stable recovery and immediate obstruction avoidance");
 Check(JsonSerializer.Serialize(profile, json) == saved);
 profile.SmartStatusBarFallback = false;
 Check(!Load(JsonSerializer.Serialize(profile, json)).SmartStatusBarFallback);
@@ -248,7 +387,7 @@ Check(!transition.ShouldDefer(0, 0, 1220, 2712, 1220, 2712, 21));
 Console.WriteLine("PASS: WeChat Moments entry and return, split screen, floating windows and bounded rechecks");
 
 // Switching widths while a line plays must preserve elapsed time, including after a seek.
-Check(StatusBarLine.Original(state) == line);
+Check(StatusBarLine.Original(state) == line with { EstimateHighlight = false });
 Check(StatusBarTimeline.LineTranslation(0, 8, 500, false) == 0);
 Check(StatusBarTimeline.LineTranslation(4, 8, 500, false) == -250);
 Check(StatusBarTimeline.LineTranslation(4, 8, 200, false) == -100);

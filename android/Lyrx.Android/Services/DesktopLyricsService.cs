@@ -124,6 +124,8 @@ public sealed class DesktopLyricsService : Service
                 App.Coordinator.StatusChanged += LogLyricsStatus;
                 App.Coordinator.LineProgressChanged += UpdateProgress;
                 App.ActivityVisibilityChanged += RefreshCurrentState;
+                App.NowPlaying.ArtworkChanged += RefreshCoverColor;
+                App.NowPlaying.CoverHighlightChanged += RefreshCoverColor;
                 App.DesktopLyricsPositionLockedChanged += OnPositionLockChanged;
                 DesktopLyricsAccessibilityService.PageChanged += RefreshCurrentState;
                 var receiver = new ScreenReceiver(this);
@@ -159,7 +161,8 @@ public sealed class DesktopLyricsService : Service
     public override void OnConfigurationChanged(Configuration? newConfig)
     {
         base.OnConfigurationChanged(newConfig);
-        RemoveStatusBar();
+        DesktopLyricsAccessibilityService.Observe(false);
+        RemoveOverlay();
         RefreshCurrentState();
     }
 
@@ -183,6 +186,8 @@ public sealed class DesktopLyricsService : Service
         App.Coordinator.StatusChanged -= LogLyricsStatus;
         App.Coordinator.LineProgressChanged -= UpdateProgress;
         App.ActivityVisibilityChanged -= RefreshCurrentState;
+        App.NowPlaying.ArtworkChanged -= RefreshCoverColor;
+        App.NowPlaying.CoverHighlightChanged -= RefreshCoverColor;
         App.DesktopLyricsPositionLockedChanged -= OnPositionLockChanged;
         DesktopLyricsAccessibilityService.PageChanged -= RefreshCurrentState;
         DesktopLyricsAccessibilityService.Observe(false);
@@ -225,6 +230,15 @@ public sealed class DesktopLyricsService : Service
     {
         _statusBar?.UpdateProgress(elapsed);
         _overlay?.UpdateProgress(elapsed);
+    }
+
+    private void RefreshCoverColor()
+    {
+        var settings = App.Settings;
+        if (settings.AppearanceFor(settings.Mode) is { Karaoke: true, ColorMode: "cover" } ||
+            (settings.Mode == FloatingMode.Smart && settings.SmartStatusBarFallback &&
+                settings.StatusBarStyle is { Karaoke: true, ColorMode: "cover" }))
+            RefreshCurrentState();
     }
 
     private void RefreshCurrentState() => Refresh(App.Coordinator.CurrentState);
@@ -345,7 +359,8 @@ public sealed class DesktopLyricsService : Service
     }
 
     private DesktopLyricsOverlay GetOverlay() => _overlay ??= new DesktopLyricsOverlay(this, App.Settings,
-        () => App.SetDesktopLyricsPositionLocked(true), Disable, OnOverlayError);
+        () => App.SetDesktopLyricsPositionLocked(true), Disable, OnOverlayError,
+        DesktopLyricsAccessibilityService.ConfirmPlacement);
 
     private Notification CreateNotification()
     {

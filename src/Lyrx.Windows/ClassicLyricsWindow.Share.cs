@@ -454,7 +454,7 @@ internal sealed partial class ClassicLyricsWindow
             catch { coverSnapshot = null; }
         }
         coverSnapshot ??= _cover.Source as BitmapSource;
-        var brightCoverColor = ClassicLyricsPalette.ShareCardColorFromCover(coverSnapshot, _coverBackground);
+        var brightCoverColor = ClassicLyricsPalette.ShareCardColorFromCover(coverSnapshot, _coverColors.Current.Background);
 
         return new LyricSharePayload(
             _track?.Title,

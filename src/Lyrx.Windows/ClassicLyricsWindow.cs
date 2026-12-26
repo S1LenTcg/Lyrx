@@ -112,8 +112,8 @@ internal sealed partial class ClassicLyricsWindow : Window
     private int _activeIndex = -1;
     private Color _subdued = DefaultSubdued;
     private Color _background = DefaultBackground;
-    private Color _coverSubdued = DefaultSubdued;
-    private Color _coverBackground = DefaultBackground;
+    private static readonly ClassicLyricsPalette.CoverColors NoCover = ClassicLyricsPalette.ExtractBoth(null);
+    private ClassicLyricsPalette.CoverColors _coverColors = NoCover;
     private bool _manualScroll;
     private long _manualScrollAt;
     private bool _resumeScrollPending;
@@ -153,6 +153,13 @@ internal sealed partial class ClassicLyricsWindow : Window
     private int? _hoveredShareLineIndex;
 
     public event Action? ViewStateChanged;
+
+    internal (ImageSource? Image, Color Background, Color Subdued) SettingsCover()
+    {
+        var image = SameTrackIdentity(_track, _coordinator.CurrentTrack) ? _cover.Source : null;
+        var colors = (image == null ? NoCover : _coverColors).Select(_settings.ClassicUseLegacyPalette);
+        return (image, colors.Background, colors.Subdued);
+    }
     internal event Action? SearchRequested;
 
     public ClassicLyricsWindow(
@@ -961,6 +968,8 @@ internal sealed partial class ClassicLyricsWindow : Window
             _title.Text = track?.Title ?? "等待播放";
             _artist.Text = track?.Artist ?? "";
             _cover.Source = null;
+            _coverColors = NoCover;
+            ViewStateChanged?.Invoke();
             if (track is not null) StartCoverLoad(track, lyrics?.Metadata.ArtworkUrl);
             else ResetCoverPalette();
         }
@@ -968,6 +977,7 @@ internal sealed partial class ClassicLyricsWindow : Window
         {
             // 时长或专辑后补等元数据刷新：保留当前封面、进度条跳转与歌词视图，不重复闪烁或重拉封面。
             _track = track;
+            ViewStateChanged?.Invoke();
         }
 
         if (songChanged || !ReferenceEquals(lyrics, _lyrics) || status != _status || _lines.Children.Count == 0)
@@ -1735,9 +1745,9 @@ internal sealed partial class ClassicLyricsWindow : Window
 
     private void ResetCoverPalette()
     {
-        _coverBackground = DefaultBackground;
-        _coverSubdued = DefaultSubdued;
+        _coverColors = NoCover;
         ApplyActivePalette();
+        ViewStateChanged?.Invoke();
     }
 
     private void StartCoverLoad(TrackInfo track, Uri? artworkUrl)
@@ -1830,14 +1840,13 @@ internal sealed partial class ClassicLyricsWindow : Window
         }
     }
 
-    private sealed record PreparedCover(byte[] Bytes, BitmapImage Bitmap, Color Background, Color Subdued);
+    private sealed record PreparedCover(byte[] Bytes, BitmapImage Bitmap, ClassicLyricsPalette.CoverColors Colors);
 
     private static Task<PreparedCover> PrepareCoverAsync(byte[] bytes, CancellationToken ct) =>
         Task.Run(() =>
         {
             var bitmap = ClassicLyricsPalette.DecodeCover(bytes);
-            var (background, subdued) = ClassicLyricsPalette.FromCover(bitmap, ct);
-            return new PreparedCover(bytes, bitmap, background, subdued);
+            return new PreparedCover(bytes, bitmap, ClassicLyricsPalette.ExtractBoth(bitmap, ct));
         }, ct);
 
     private void ApplyPreparedCover(PreparedCover cover, TrackInfo track, long generation, bool fromSmtc, CancellationToken ct)
@@ -1847,14 +1856,15 @@ internal sealed partial class ClassicLyricsWindow : Window
         _coverBytes = cover.Bytes;
         _cover.Source = cover.Bitmap;
         _coverFromSmtc = fromSmtc;
-        _coverBackground = cover.Background;
-        _coverSubdued = cover.Subdued;
+        _coverColors = cover.Colors;
         ApplyActivePalette();
+        ViewStateChanged?.Invoke();
     }
 
-    private void ApplyActivePalette()
+    internal void ApplyActivePalette()
     {
-        var (bg, subdued) = ClassicLyricsPalette.Resolve(_settings.ClassicBackgroundMode, (_coverBackground, _coverSubdued));
+        var colors = _coverColors.Select(_settings.ClassicUseLegacyPalette);
+        var (bg, subdued) = ClassicLyricsPalette.Resolve(_settings.ClassicBackgroundMode, colors);
         ApplyPalette(bg, subdued);
     }
 

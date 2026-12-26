@@ -12,44 +12,43 @@ using Musebase.Engine;
 
 namespace Musebase.Android.UI;
 
-/// <summary>
-/// Spotify 原生分组风格全屏设置页（L1 高频平铺 + L2 轻量二级页）
-/// 以及独立剥离的「当前歌曲」Bottom Sheet（L0 曲目上下文层）。
-/// </summary>
 internal static partial class SettingsSheetDialog
 {
     private static readonly Color BgWindow = Color.Rgb(18, 18, 18);          // #121212
-    private static readonly Color BgCard = Color.Rgb(25, 25, 27);            // #19191B
     private static readonly Color BgElevated = Color.Rgb(36, 36, 40);        // #242428
-    private static readonly Color BgSegTrack = Color.Rgb(32, 32, 36);        // #202024
-    private static readonly Color BgSegActive = Color.Rgb(58, 58, 64);       // #3A3A40
-    private static readonly Color BgPopup = Color.Rgb(32, 32, 34);           // #202022
+    private static readonly Color BgSegTrack = Color.Rgb(36, 36, 37);
+    private static readonly Color BgSegActive = Color.Rgb(72, 72, 75);
     private static readonly Color BorderSubtle = Color.Rgb(42, 42, 46);      // #2A2A2E
     private static readonly Color BorderPopup = Color.Rgb(64, 64, 68);       // #404044
     private static readonly Color TextPrimary = Color.White;
     private static readonly Color TextMuted = Color.Rgb(168, 168, 174);      // #A8A8AE
-    private static readonly Color TextSubtle = Color.Rgb(126, 126, 134);     // #7E7E86
+    private static readonly Color TextSubtle = Color.Rgb(169, 169, 172);
     private static readonly Color AccentGreen = Color.Rgb(30, 215, 96);      // #1ED760
     private static readonly Color AccentAmber = Color.Rgb(255, 196, 96);     // #FFC460
-    private static readonly Color SwitchOff = Color.Rgb(66, 66, 72);         // #424248
+    private static readonly Color SwitchOff = Color.Rgb(116, 116, 117);
     private static readonly Color DangerRed = Color.Rgb(255, 118, 126);      // #FF767E
 
     private enum SubPage
     {
         Home,
-        StatusBar,
+        Floating,
+        Display,
         AudioAndSync,
         Sources,
         Translation,
         Diagnostics,
+        Background,
+        Font,
+        Position,
+        Highlight,
     }
 
     private static readonly (string Id, string Title, string Description)[] SourceDefinitions =
     [
-        ("netease", "网易云音乐 (NetEase)", "官方时间轴歌词，内置优质中译"),
-        ("qqmusic", "QQ 音乐 (QQMusic)", "官方时间轴歌词，内置双语翻译"),
-        ("kugou", "酷狗音乐 (Kugou)", "海量华语与日韩曲库时间轴歌词"),
-        ("lrclib", "LRCLIB (国际开源曲库)", "欧美与全球曲目同步歌词库"),
+        ("netease", "网易云音乐", "官方时间轴歌词，内置优质中译"),
+        ("qqmusic", "QQ 音乐", "官方时间轴歌词，内置双语翻译"),
+        ("kugou", "酷狗音乐", "海量华语与日韩曲库时间轴歌词"),
+        ("lrclib", "LRCLIB", "欧美与全球曲目同步歌词库"),
     ];
 
     private static readonly (string Id, string Label)[] SpacingModes =
@@ -86,39 +85,26 @@ internal static partial class SettingsSheetDialog
 
     private static readonly (string Id, string Label)[] TargetLanguages =
     [
-        ("ZH", "简中"),
-        ("ZH-HANT", "繁中"),
-        ("EN", "EN"),
-        ("JA", "日"),
-        ("KO", "韩"),
+        ("ZH", "简体中文"),
+        ("ZH-HANT", "繁体中文"),
+        ("EN", "英语"),
+        ("JA", "日语"),
+        ("KO", "韩语"),
     ];
 
     private static WeakReference<Dialog>? _activeSettingsDialog;
-    internal static bool IsShowing => _activeSettingsDialog?.TryGetTarget(out var dialog) == true && dialog.IsShowing;
     private static WeakReference<Dialog>? _activeTrackDialog;
+    internal static bool IsShowing => VisibleDialog(_activeSettingsDialog) != null;
+
+    // A managed wrapper can outlive its native window during a configuration change.
+    private static Dialog? VisibleDialog(WeakReference<Dialog>? reference) =>
+        reference?.TryGetTarget(out var dialog) == true && dialog.Handle != IntPtr.Zero && dialog.IsShowing
+            ? dialog : null;
 
     public static void RefreshWindowBounds(Activity activity)
     {
-        if (_activeSettingsDialog is not null && _activeSettingsDialog.TryGetTarget(out var settingsDialog) && settingsDialog.IsShowing)
-        {
-            settingsDialog.Window?.SetLayout(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent);
-        }
-
-        if (_activeTrackDialog is not null && _activeTrackDialog.TryGetTarget(out var trackDialog) && trackDialog.IsShowing)
-        {
-            var width = ComputeBottomSheetWidth(activity);
-            trackDialog.Window?.SetLayout(width, ViewGroup.LayoutParams.WrapContent);
-        }
-    }
-
-    private static int ComputeBottomSheetWidth(Activity activity)
-    {
-        var dm = activity.Resources?.DisplayMetrics;
-        var screenW = dm?.WidthPixels ?? 1080;
-        var isWide = screenW > (dm?.HeightPixels ?? 2200) || UiHelpers.IsTabletLayout(activity);
-        return isWide
-            ? Math.Min(UiHelpers.Dp(activity, 520), (int)(screenW * 0.86))
-            : ViewGroup.LayoutParams.MatchParent;
+        VisibleDialog(_activeSettingsDialog)?.Window?.SetLayout(Fill, Fill);
+        VisibleDialog(_activeTrackDialog)?.Window?.SetLayout(Fill, Fill);
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -136,7 +122,12 @@ internal static partial class SettingsSheetDialog
         var app = LyrxApp.Instance;
         var dialog = new Dialog(activity, global::Android.Resource.Style.ThemeBlackNoTitleBarFullScreen);
         dialog.RequestWindowFeature((int)WindowFeatures.NoTitle);
-        _activeSettingsDialog = new WeakReference<Dialog>(dialog);
+        var current = new WeakReference<Dialog>(dialog);
+        _activeSettingsDialog = current;
+        dialog.DismissEvent += (_, _) =>
+        {
+            if (ReferenceEquals(_activeSettingsDialog, current)) _activeSettingsDialog = null;
+        };
 
         var root = new LinearLayout(activity)
         {
@@ -144,13 +135,9 @@ internal static partial class SettingsSheetDialog
         };
         root.SetBackgroundColor(BgWindow);
 
-        // 安全区顶部留白（避开状态栏/刘海）
-        var topSafePad = ResolveTopSafeInset(activity);
-        root.SetPadding(0, topSafePad, 0, 0);
 
         var calibration = new FrameLayout(activity) { Visibility = ViewStates.Gone };
-        root.AddView(calibration, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+
 
         // ── 顶部导航栏 ──
         var topBar = new LinearLayout(activity)
@@ -164,19 +151,19 @@ internal static partial class SettingsSheetDialog
         SubPage currentPage = SubPage.Home;
         Action<SubPage>? navigateTo = null;
 
-        var backBtn = UiHelpers.IconButton(
-            activity,
-            ClassicIconKind.ArrowLeft,
-            TextPrimary,
-            () =>
+        void Back()
+        {
+            if (currentPage == SubPage.Home) dialog.Dismiss();
+            else navigateTo?.Invoke(currentPage switch
             {
-                if (currentPage != SubPage.Home)
-                    navigateTo?.Invoke(SubPage.Home);
-                else
-                    dialog.Dismiss();
-            },
-            sizeDp: 40,
-            iconFraction: 0.54f);
+                SubPage.Background => SubPage.Display,
+                SubPage.Font or SubPage.Position or SubPage.Highlight => SubPage.Floating,
+                _ => SubPage.Home,
+            });
+        }
+        var backBtn = UiHelpers.IconButton(activity, ClassicIconKind.ArrowLeft, TextPrimary, Back,
+            sizeDp: 40, iconFraction: 0.60f);
+        backBtn.ContentDescription = "返回";
         topBar.AddView(backBtn, new LinearLayout.LayoutParams(UiHelpers.Dp(activity, 40), UiHelpers.Dp(activity, 40))
         {
             RightMargin = UiHelpers.Dp(activity, 4),
@@ -189,15 +176,14 @@ internal static partial class SettingsSheetDialog
         UiHelpers.SetFontWeight(titleTv, UiHelpers.FontWeightBold);
         topBar.AddView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
 
-        // 右上角「● 当前歌曲」直达胶囊（仅在首页显示）
-        var trackPill = BuildCurrentTrackPill(activity, app, () =>
-            ShowCurrentTrack(activity, onAppearanceOrLayoutChanged));
-        topBar.AddView(trackPill, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WrapContent, UiHelpers.Dp(activity, 30)));
-
+        var close = UiHelpers.IconButton(activity, ClassicIconKind.Close, TextPrimary, dialog.Dismiss,
+            sizeDp: 44, iconFraction: 0.56f);
+        close.ContentDescription = "关闭设置";
+        topBar.AddView(close, new LinearLayout.LayoutParams(UiHelpers.Dp(activity, 44), UiHelpers.Dp(activity, 44)));
         root.AddView(topBar, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, UiHelpers.Dp(activity, 52)));
-        root.AddView(MakeHairline(activity, 0));
+            ViewGroup.LayoutParams.MatchParent, UiHelpers.Dp(activity, 64)));
+        root.AddView(calibration, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
 
         // ── 内容滚动区（大屏居中限宽 640dp）──
         var scroll = new ScrollView(activity)
@@ -209,14 +195,21 @@ internal static partial class SettingsSheetDialog
 
         var centerWrapper = new FrameLayout(activity);
         var pageHost = new FrameLayout(activity);
-        var hPad = UiHelpers.Dp(activity, 16);
-        pageHost.SetPadding(hPad, UiHelpers.Dp(activity, 14), hPad, UiHelpers.Dp(activity, 32));
+        var hPad = UiHelpers.Dp(activity, 21);
+        pageHost.SetPadding(hPad, UiHelpers.Dp(activity, 6), hPad, UiHelpers.Dp(activity, 32));
 
         var maxW = UiHelpers.Dp(activity, 640);
-        var screenW = activity.Resources?.DisplayMetrics?.WidthPixels ?? 1080;
-        var hostWidth = screenW > maxW ? maxW : ViewGroup.LayoutParams.MatchParent;
+        centerWrapper.LayoutChange += (_, e) =>
+        {
+            if (e.Right - e.Left == e.OldRight - e.OldLeft) return;
+            var lp = pageHost.LayoutParameters!;
+            var width = e.Right - e.Left > maxW ? maxW : Fill;
+            if (lp.Width == width) return;
+            lp.Width = width;
+            pageHost.LayoutParameters = lp;
+        };
         centerWrapper.AddView(pageHost, new FrameLayout.LayoutParams(
-            hostWidth, ViewGroup.LayoutParams.WrapContent, GravityFlags.CenterHorizontal));
+            Fill, Wrap, GravityFlags.CenterHorizontal));
         scroll.AddView(centerWrapper, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
         root.AddView(scroll, new LinearLayout.LayoutParams(
@@ -224,18 +217,37 @@ internal static partial class SettingsSheetDialog
 
         // 构建首页与二级设置页
         Action? refreshHomeSummaries = null;
-        Action? refreshDesktopPreview = null;
+        var fontPage = CreateSection(activity, 0);
+        var positionPage = CreateSection(activity, 0);
+        var highlightPage = CreateSection(activity, 0);
+        var backgroundPage = CreateSection(activity, 0);
+        void SyncCalibration()
+        {
+            // 位置校准沿用真机屏幕坐标，预览置于标题上方且不受内容滚动影响。
+            var calibrating = currentPage == SubPage.Position;
+            if (root.IndexOfChild(calibration) != (calibrating ? 0 : 1))
+            {
+                root.RemoveView(calibration);
+                root.AddView(calibration, calibrating ? 0 : 1);
+            }
+            calibration.Visibility = currentPage is SubPage.Floating or SubPage.Font or SubPage.Position or SubPage.Highlight
+                ? ViewStates.Visible : ViewStates.Gone;
+            ApplySafeTop(activity, root, calibrating);
+        }
+        root.LayoutChange += (_, _) => ApplySafeTop(activity, root, currentPage == SubPage.Position);
+        var (floatingHome, floatingPage, refreshDesktopPreview) = BuildFloatingLyrics(activity, app, dialog,
+            onDesktopLyricsChanged, sub => navigateTo?.Invoke(sub), calibration, SyncCalibration,
+            fontPage, positionPage, highlightPage);
 
         var homeView = BuildHomePage(
             activity,
             app,
             dialog,
             onAppearanceOrLayoutChanged,
-            onDesktopLyricsChanged,
+            floatingHome, backgroundPage,
             onOrientationChanged,
             sub => navigateTo?.Invoke(sub),
-            out refreshHomeSummaries,
-            out refreshDesktopPreview);
+            out var displayPage, out refreshHomeSummaries);
 
         var audioView = BuildAudioAndSyncPage(activity, app, openNotificationSettings, onAppearanceOrLayoutChanged);
         var sourcesView = BuildSourcesPage(activity, app, dialog);
@@ -249,7 +261,12 @@ internal static partial class SettingsSheetDialog
         var pages = new Dictionary<SubPage, View>
         {
             [SubPage.Home] = homeView,
-            [SubPage.StatusBar] = BuildStatusBarPage(activity, app, calibration),
+            [SubPage.Font] = fontPage,
+            [SubPage.Position] = positionPage,
+            [SubPage.Highlight] = highlightPage,
+            [SubPage.Background] = backgroundPage,
+            [SubPage.Display] = displayPage,
+            [SubPage.Floating] = floatingPage,
             [SubPage.AudioAndSync] = audioView,
             [SubPage.Sources] = sourcesView,
             [SubPage.Translation] = translationView,
@@ -266,9 +283,7 @@ internal static partial class SettingsSheetDialog
         navigateTo = target =>
         {
             currentPage = target;
-            var calibrating = target == SubPage.StatusBar;
-            calibration.Visibility = calibrating ? ViewStates.Visible : ViewStates.Gone;
-            root.SetPadding(0, calibrating ? StatusBarTopInset(activity, topSafePad) : topSafePad, 0, 0);
+            SyncCalibration();
             foreach (var (key, view) in pages)
             {
                 view.Visibility = key == target ? ViewStates.Visible : ViewStates.Gone;
@@ -276,14 +291,22 @@ internal static partial class SettingsSheetDialog
 
             titleTv.Text = target switch
             {
-                SubPage.StatusBar => "状态栏歌词",
-                SubPage.AudioAndSync => "音源监听与全局同步",
-                SubPage.Sources => "歌词搜索源",
+                SubPage.Floating => app.Settings.ModeName,
+                SubPage.Highlight => "高亮配色",
+                SubPage.Position => "状态栏位置",
+                SubPage.Font => "字体与背景",
+                SubPage.Background => "应用内背景",
+                SubPage.Display => "应用内歌词",
+                SubPage.AudioAndSync => "音源与同步",
+                SubPage.Sources => "歌词来源",
                 SubPage.Translation => "双语与翻译",
                 SubPage.Diagnostics => "诊断与日志",
                 _ => "设置",
             };
-            trackPill.Visibility = target == SubPage.Home ? ViewStates.Visible : ViewStates.Gone;
+            var home = target == SubPage.Home;
+            backBtn.Visibility = home ? ViewStates.Gone : ViewStates.Visible;
+            titleTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, home ? 29 : 24);
+            topBar.SetPadding(UiHelpers.Dp(activity, home ? 21 : 9), 0, UiHelpers.Dp(activity, 9), 0);
 
             if (target == SubPage.Home)
             {
@@ -294,6 +317,8 @@ internal static partial class SettingsSheetDialog
             scroll.ScrollTo(0, 0);
         };
 
+        navigateTo(SubPage.Home);
+
         // 拦截系统返回键：二级页先回首页，首页才关闭弹窗
         dialog.KeyPress += (_, e) =>
         {
@@ -301,7 +326,7 @@ internal static partial class SettingsSheetDialog
             {
                 if (currentPage != SubPage.Home)
                 {
-                    navigateTo(SubPage.Home);
+                    Back();
                     e.Handled = true;
                     return;
                 }
@@ -328,7 +353,7 @@ internal static partial class SettingsSheetDialog
     }
 
     // ════════════════════════════════════════════════════════════════
-    // L0：独立「当前歌曲」Bottom Sheet（主界面与设置页均可直达）
+    // 「当前歌曲」全屏页（主界面与设置页均可直达）
     // ════════════════════════════════════════════════════════════════
     private const string NetEasePackage = "com.netease.cloudmusic";
 
@@ -353,43 +378,35 @@ internal static partial class SettingsSheetDialog
         if (activity.IsFinishing || activity.IsDestroyed) return;
 
         var app = LyrxApp.Instance;
-        var dialog = new Dialog(activity);
+        var dialog = new Dialog(activity, global::Android.Resource.Style.ThemeBlackNoTitleBarFullScreen);
         dialog.RequestWindowFeature((int)WindowFeatures.NoTitle);
-        _activeTrackDialog = new WeakReference<Dialog>(dialog);
+        var current = new WeakReference<Dialog>(dialog);
+        _activeTrackDialog = current;
+        dialog.DismissEvent += (_, _) =>
+        {
+            if (ReferenceEquals(_activeTrackDialog, current)) _activeTrackDialog = null;
+        };
 
         var sheet = new LinearLayout(activity)
         {
             Orientation = global::Android.Widget.Orientation.Vertical,
         };
-        var sheetBg = new GradientDrawable();
-        sheetBg.SetColor(Color.Rgb(22, 22, 24).ToArgb());
-        var topRadius = UiHelpers.Dp(activity, 24);
-        sheetBg.SetCornerRadii([topRadius, topRadius, topRadius, topRadius, 0, 0, 0, 0]);
-        sheetBg.SetStroke(Math.Max(1, UiHelpers.Dp(activity, 1)), ColorStateList.ValueOf(BorderSubtle));
-        sheet.Background = sheetBg;
-        sheet.SetPadding(
-            UiHelpers.Dp(activity, 16),
-            UiHelpers.Dp(activity, 10),
-            UiHelpers.Dp(activity, 16),
-            UiHelpers.Dp(activity, 20));
-
-        // 顶部拖拽条
-        var grabber = new View(activity)
-        {
-            Background = UiHelpers.RoundedRect(activity, Color.Rgb(72, 72, 78), 2),
-        };
-        sheet.AddView(grabber, new LinearLayout.LayoutParams(UiHelpers.Dp(activity, 38), UiHelpers.Dp(activity, 4))
-        {
-            Gravity = GravityFlags.CenterHorizontal,
-            BottomMargin = UiHelpers.Dp(activity, 12),
-        });
+        var trackRoot = new LinearLayout(activity) { Orientation = global::Android.Widget.Orientation.Vertical };
+        trackRoot.LayoutChange += (_, _) => ApplySafeTop(activity, trackRoot, false);
+        trackRoot.SetBackgroundColor(BgWindow);
+        var pad = UiHelpers.Dp(activity, 21);
+        sheet.SetPadding(pad, 0, pad, UiHelpers.Dp(activity, 32));
 
         // 标题栏
         var headerRow = new LinearLayout(activity) { Orientation = global::Android.Widget.Orientation.Horizontal };
         headerRow.SetGravity(GravityFlags.CenterVertical);
+        headerRow.SetPadding(UiHelpers.Dp(activity, 9), 0, UiHelpers.Dp(activity, 9), 0);
+        var back = UiHelpers.IconButton(activity, ClassicIconKind.ArrowLeft, TextPrimary, dialog.Dismiss);
+        back.ContentDescription = "返回";
+        headerRow.AddView(back, new LinearLayout.LayoutParams(UiHelpers.Dp(activity, 44), UiHelpers.Dp(activity, 44)));
         var sheetTitle = new TextView(activity) { Text = "当前歌曲" };
         sheetTitle.SetTextColor(TextPrimary);
-        sheetTitle.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 16f);
+        sheetTitle.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 24f);
         UiHelpers.SetFontWeight(sheetTitle, UiHelpers.FontWeightBold);
         headerRow.AddView(sheetTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
 
@@ -409,51 +426,32 @@ internal static partial class SettingsSheetDialog
             });
         }
 
-        var closeBtn = UiHelpers.IconButton(activity, ClassicIconKind.Close, TextMuted, () => dialog.Dismiss(), sizeDp: 32, iconFraction: 0.48f, circleBackground: BgElevated);
-        headerRow.AddView(closeBtn, new LinearLayout.LayoutParams(UiHelpers.Dp(activity, 32), UiHelpers.Dp(activity, 32)));
-        sheet.AddView(headerRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        var closeBtn = UiHelpers.IconButton(activity, ClassicIconKind.Close, TextPrimary, () =>
         {
-            BottomMargin = UiHelpers.Dp(activity, 12),
+            dialog.Dismiss();
+            VisibleDialog(_activeSettingsDialog)?.Dismiss();
         });
+        closeBtn.ContentDescription = "关闭设置";
+        headerRow.AddView(closeBtn, new LinearLayout.LayoutParams(UiHelpers.Dp(activity, 44), UiHelpers.Dp(activity, 44)));
+        trackRoot.AddView(headerRow, new LinearLayout.LayoutParams(Fill, UiHelpers.Dp(activity, 64)));
+        sheet.AddView(CreateTrackRow(activity, app, large: true));
+        sheet.AddView(MakeHairline(activity, 10));
 
-        // 曲目与状态卡
-        var infoCard = CreateCard(activity);
-        var trackTitleTv = new TextView(activity) { Ellipsize = TextUtils.TruncateAt.End };
-        trackTitleTv.SetMaxLines(1);
-        trackTitleTv.SetTextColor(TextPrimary);
-        trackTitleTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 14.5f);
-        UiHelpers.SetFontWeight(trackTitleTv, UiHelpers.FontWeightBold);
-
-        var trackStatusTv = new TextView(activity);
-        trackStatusTv.SetTextColor(TextMuted);
-        trackStatusTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12f);
-        UiHelpers.SetFontWeight(trackStatusTv, UiHelpers.FontWeightRegular);
-        trackStatusTv.SetLineSpacing(0f, 1.25f);
-
-        infoCard.AddView(trackTitleTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
-        {
-            BottomMargin = UiHelpers.Dp(activity, 4),
-        });
-        infoCard.AddView(trackStatusTv);
-        sheet.AddView(infoCard);
-
-        // 仅此曲时间偏移卡（与全局偏移彻底隔离）
-        var offsetCard = CreateCard(activity);
+        // 单曲偏移卡（与全局偏移彻底隔离）
+        var offsetCard = CreateSection(activity);
         var offsetTopRow = new LinearLayout(activity) { Orientation = global::Android.Widget.Orientation.Horizontal };
         offsetTopRow.SetGravity(GravityFlags.CenterVertical);
-        var offsetTitle = new TextView(activity) { Text = "仅此曲时间偏移" };
+        var offsetTitle = new TextView(activity) { Text = "单曲偏移" };
         offsetTitle.SetTextColor(TextPrimary);
-        offsetTitle.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 13.5f);
+        offsetTitle.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 17f);
         UiHelpers.SetFontWeight(offsetTitle, UiHelpers.FontWeightSemiBold);
         offsetTopRow.AddView(offsetTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
 
         var offsetBadge = new TextView(activity);
-        offsetBadge.SetTextColor(AccentGreen);
-        offsetBadge.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12.5f);
+        offsetBadge.SetTextColor(TextPrimary);
+        offsetBadge.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 17f);
         UiHelpers.SetFontWeight(offsetBadge, UiHelpers.FontWeightBold);
         UiHelpers.SetTabularNumerals(offsetBadge);
-        offsetBadge.Background = UiHelpers.RoundedRect(activity, Color.Rgb(24, 46, 32), 7);
-        offsetBadge.SetPadding(UiHelpers.Dp(activity, 8), UiHelpers.Dp(activity, 3), UiHelpers.Dp(activity, 8), UiHelpers.Dp(activity, 3));
         offsetTopRow.AddView(offsetBadge);
         offsetCard.AddView(offsetTopRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
         {
@@ -488,11 +486,6 @@ internal static partial class SettingsSheetDialog
             var hasTrack = t is not null;
             app.EnsureTrackOffsetSynced(t);
 
-            trackTitleTv.Text = hasTrack ? $"{t!.Title} — {t.Artist}" : "当前未检测到播放曲目";
-            trackStatusTv.Text = hasTrack
-                ? app.GetTrackStatusSummary()
-                : "请在音乐 App 开始播放后，再调整单曲偏移或执行歌词操作。";
-
             var trackVal = hasTrack ? app.Coordinator.TrackOffsetSeconds : 0.0;
             var globalVal = app.Settings.ManualOffsetSeconds;
             offsetBadge.Text = FormatSignedSeconds(trackVal);
@@ -500,7 +493,7 @@ internal static partial class SettingsSheetDialog
 
             offsetFootnote.Text = hasTrack
                 ? $"已叠加全局偏移 {FormatSignedSeconds(globalVal)}（总计 {FormatSignedSeconds(trackVal + globalVal)}）"
-                : $"当前无播放曲目，单曲偏移已锁定；全局偏移（{FormatSignedSeconds(globalVal)}）请前往 设置 → 音源监听与全局同步。";
+                : $"当前无播放曲目，单曲偏移已锁定；全局偏移（{FormatSignedSeconds(globalVal)}）请前往 设置 → 音源与同步。";
 
             foreach (var b in stepButtons)
             {
@@ -543,9 +536,15 @@ internal static partial class SettingsSheetDialog
                 tabular: true,
                 radiusDp: 9);
             stepButtons.Add(btn);
-            var lp = new LinearLayout.LayoutParams(0, UiHelpers.Dp(activity, 36), 1f);
+            var lp = new LinearLayout.LayoutParams(0, UiHelpers.Dp(activity, 43), 1f);
             if (i < steps.Length - 1) lp.RightMargin = UiHelpers.Dp(activity, 6);
-            stepRow.AddView(btn, lp);
+            if (delta == null)
+            {
+                btn.Background = null;
+                btn.SetTextColor(TextMuted);
+                offsetTopRow.AddView(btn, new LinearLayout.LayoutParams(UiHelpers.Dp(activity, 48), UiHelpers.Dp(activity, 42)));
+            }
+            else stepRow.AddView(btn, lp);
         }
         offsetCard.AddView(stepRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
         {
@@ -554,8 +553,9 @@ internal static partial class SettingsSheetDialog
         offsetCard.AddView(offsetFootnote);
         sheet.AddView(offsetCard);
 
-        // 单曲操作卡
-        var opsCard = CreateCard(activity, verticalPadDp: 4);
+        sheet.AddView(MakeHairline(activity, 8));
+        sheet.AddView(CreateGroupHeader(activity, "歌词管理", 12));
+        var opsCard = CreateSection(activity, verticalPadDp: 4);
         opsCard.AddView(reloadBtn);
         opsCard.AddView(MakeHairline(activity, 0));
         opsCard.AddView(exportBtn);
@@ -564,17 +564,15 @@ internal static partial class SettingsSheetDialog
         sheet.AddView(opsCard);
 
         RefreshTrackData();
+        BindPlayer(activity, sheet, _ => RefreshTrackData());
 
-        dialog.SetContentView(sheet);
-        if (dialog.Window is { } win)
-        {
-            win.SetBackgroundDrawable(new ColorDrawable(Color.Transparent));
-            win.SetGravity(GravityFlags.Bottom | GravityFlags.CenterHorizontal);
-            win.SetLayout(ComputeBottomSheetWidth(activity), ViewGroup.LayoutParams.WrapContent);
-            win.SetDimAmount(0.58f);
-        }
+        var scroll = new ScrollView(activity) { VerticalScrollBarEnabled = false };
+        scroll.AddView(sheet, new FrameLayout.LayoutParams(Fill, Wrap));
+        trackRoot.AddView(scroll, new LinearLayout.LayoutParams(Fill, 0, 1));
+        dialog.SetContentView(trackRoot);
+        dialog.Window?.SetLayout(Fill, Fill);
         UiHelpers.HideStatusBar(dialog.Window, hideNavigationBar: app.Settings.HideNavigationBar);
-        dialog.SetCanceledOnTouchOutside(true);
+        dialog.SetCanceledOnTouchOutside(false);
         dialog.Show();
         UiHelpers.HideStatusBar(dialog.Window, hideNavigationBar: app.Settings.HideNavigationBar);
     }
@@ -587,62 +585,48 @@ internal static partial class SettingsSheetDialog
         LyrxApp app,
         Dialog dialog,
         Action onAppearanceOrLayoutChanged,
-        Action<bool> onDesktopLyricsChanged,
+        View floatingHome, LinearLayout backgroundPage,
         Action? onOrientationChanged,
         Action<SubPage> openSubPage,
-        out Action refreshSummaries,
-        out Action refreshDesktopPreview)
+        out View displayPage, out Action refreshSummaries)
     {
         var page = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
 
-        var (floating, updatePreviewCard) = BuildFloatingLyrics(ctx, app, dialog,
-            onDesktopLyricsChanged, () => openSubPage(SubPage.StatusBar));
-        page.AddView(floating);
+        page.AddView(CreateTrackRow(ctx, app, () => ShowCurrentTrack(ctx, onAppearanceOrLayoutChanged)));
+        page.AddView(MakeHairline(ctx, 0));
+        page.AddView(floatingHome);
 
-        // ── 分组 2：显示与沉浸（首屏直达，消灭下拉框）──
-        page.AddView(CreateGroupHeader(ctx, "显示与沉浸", topMarginDp: 8));
-        var displayCard = CreateCard(ctx);
-
-        // 背景配色色块条
-        var currentPresetId = app.Settings.BackgroundMode?.Equals("black", StringComparison.OrdinalIgnoreCase) == true
-            ? "midnight"
-            : string.IsNullOrWhiteSpace(app.Settings.BackgroundMode)
-                ? "dynamic"
-                : app.Settings.BackgroundMode;
-
-        var themeHeaderRow = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Horizontal };
-        themeHeaderRow.SetGravity(GravityFlags.CenterVertical);
-        var themeTitle = new TextView(ctx) { Text = "背景配色" };
-        themeTitle.SetTextColor(TextPrimary);
-        themeTitle.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 13.5f);
-        UiHelpers.SetFontWeight(themeTitle, UiHelpers.FontWeightSemiBold);
-        themeHeaderRow.AddView(themeTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
-
-        var themeActiveLabel = new TextView(ctx) { Text = ResolvePresetShortName(currentPresetId) };
-        themeActiveLabel.SetTextColor(TextMuted);
-        themeActiveLabel.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12f);
-        UiHelpers.SetFontWeight(themeActiveLabel, UiHelpers.FontWeightRegular);
-        themeHeaderRow.AddView(themeActiveLabel);
-        displayCard.AddView(themeHeaderRow, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        var displayCard = CreateSection(ctx, 0);
+        displayCard.AddView(CreateLyricsSample(ctx, app, false));
+        var (themeRow, themeActiveLabel) = ValueRow(ctx, "歌词背景", () => openSubPage(SubPage.Background));
+        themeActiveLabel.Text = ResolvePresetShortName(app.Settings.BackgroundMode);
+        displayCard.AddView(themeRow);
+        displayCard.AddView(MakeHairline(ctx, 0));
+        PopulateBackground(ctx, app, backgroundPage, id =>
         {
-            BottomMargin = UiHelpers.Dp(ctx, 10),
-        });
-
-        var swatchStrip = BuildHorizontalSwatchStrip(ctx, currentPresetId, presetId =>
-        {
-            app.Settings.BackgroundMode = presetId;
+            app.Settings.BackgroundMode = id;
             app.SaveSettings();
-            themeActiveLabel.Text = ResolvePresetShortName(presetId);
+            themeActiveLabel.Text = ResolvePresetShortName(id);
             onAppearanceOrLayoutChanged();
         });
-        displayCard.AddView(swatchStrip, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
+
+        // 逐词高亮
+        var (karaokeToggle, _) = CreateToggleSwitch(ctx, app.Settings.CharacterKaraoke, val =>
+        {
+            app.Settings.CharacterKaraoke = val;
+            app.SaveSettings();
+            onAppearanceOrLayoutChanged();
+        });
+        displayCard.AddView(CreateSettingRow(
+            ctx,
+            "逐字高亮",
+            null,
+            karaokeToggle));
 
         displayCard.AddView(MakeHairline(ctx, 12));
 
         // 歌词行距（三段胶囊）
-        displayCard.AddView(CreateSubLabel(ctx, "歌词行距"));
+        displayCard.AddView(CreateSubLabel(ctx, "行距"));
         var spacingSeg = CreateSegmentedControl(ctx, SpacingModes, app.Settings.LyricsLineSpacing, id =>
         {
             app.Settings.LyricsLineSpacing = id;
@@ -654,21 +638,6 @@ internal static partial class SettingsSheetDialog
 
         displayCard.AddView(MakeHairline(ctx, 12));
 
-        // 逐词高亮
-        var (karaokeToggle, _) = CreateToggleSwitch(ctx, app.Settings.CharacterKaraoke, val =>
-        {
-            app.Settings.CharacterKaraoke = val;
-            app.SaveSettings();
-            onAppearanceOrLayoutChanged();
-        });
-        displayCard.AddView(CreateSettingRow(
-            ctx,
-            "逐词高亮",
-            "支持逐字时间轴时显示平滑卡拉 OK 推进",
-            karaokeToggle));
-
-        displayCard.AddView(MakeHairline(ctx, 12));
-
         // 屏幕方向（四段胶囊）
         var currentOrientation = string.IsNullOrWhiteSpace(app.Settings.OrientationMode)
             ? "sensor"
@@ -676,17 +645,14 @@ internal static partial class SettingsSheetDialog
         if (!OrientationModes.Any(o => o.Id == currentOrientation))
             currentOrientation = "sensor";
 
-        displayCard.AddView(CreateSubLabel(ctx, "屏幕方向"));
-        var orientationSeg = CreateSegmentedControl(ctx, OrientationModes, currentOrientation, id =>
+        displayCard.AddView(CreateGroupHeader(ctx, "屏幕显示", 8));
+        displayCard.AddView(ChoiceRow(ctx, "屏幕方向", OrientationModes, currentOrientation, id =>
         {
             app.Settings.OrientationMode = id;
             app.SaveSettings();
             onOrientationChanged?.Invoke();
-        });
-        displayCard.AddView(orientationSeg, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
-
-        displayCard.AddView(MakeHairline(ctx, 12));
+        }));
+        displayCard.AddView(MakeHairline(ctx, 0));
 
         // 横屏常亮
         var (keepAwakeToggle, _) = CreateToggleSwitch(ctx, app.Settings.KeepScreenOnInLandscape, val =>
@@ -697,7 +663,7 @@ internal static partial class SettingsSheetDialog
         });
         displayCard.AddView(CreateSettingRow(
             ctx,
-            "横屏保持屏幕常亮",
+            "横屏常亮",
             "横屏作为桌面歌词播放器时不自动熄屏",
             keepAwakeToggle));
 
@@ -714,20 +680,23 @@ internal static partial class SettingsSheetDialog
         displayCard.AddView(CreateSettingRow(
             ctx,
             "隐藏导航栏",
-            "隐藏底部导航栏与全面屏手势长条，实现沉浸效果",
+            null,
             hideNavToggle));
 
-        page.AddView(displayCard);
+        displayPage = displayCard;
 
-        // ── 分组 3：音源、词库与翻译（4 个带实时摘要的 L2 入口）──
-        page.AddView(CreateGroupHeader(ctx, "音源、词库与翻译", topMarginDp: 8));
-        var navCard = CreateCard(ctx, verticalPadDp: 4);
+        page.AddView(CreateGroupHeader(ctx, "更多设置", topMarginDp: 8));
+        var navCard = CreateSection(ctx, verticalPadDp: 4);
 
-        var (audioRow, audioSubTv) = CreateNavSummaryRow(ctx, "音源监听与全局同步", "", () => openSubPage(SubPage.AudioAndSync));
-        var (sourcesRow, sourcesSubTv) = CreateNavSummaryRow(ctx, "歌词搜索源", "", () => openSubPage(SubPage.Sources));
+        var (audioRow, audioSubTv) = CreateNavSummaryRow(ctx, "音源与同步", "", () => openSubPage(SubPage.AudioAndSync));
+        var (sourcesRow, sourcesSubTv) = CreateNavSummaryRow(ctx, "歌词来源", "", () => openSubPage(SubPage.Sources));
         var (trRow, trSubTv) = CreateNavSummaryRow(ctx, "双语与翻译", "", () => openSubPage(SubPage.Translation));
         var (devRow, devSubTv) = CreateNavSummaryRow(ctx, "诊断与日志", "", () => openSubPage(SubPage.Diagnostics));
 
+        var (displayRow, displaySub) = CreateNavSummaryRow(ctx, "应用内歌词", "",
+            () => openSubPage(SubPage.Display));
+        navCard.AddView(displayRow);
+        navCard.AddView(MakeHairline(ctx, 0));
         navCard.AddView(audioRow);
         navCard.AddView(MakeHairline(ctx, 0));
         navCard.AddView(sourcesRow);
@@ -739,33 +708,34 @@ internal static partial class SettingsSheetDialog
 
         void UpdateSummaries()
         {
+            var spacing = SpacingModes.FirstOrDefault(o => o.Id == app.Settings.LyricsLineSpacing).Label ?? "标准";
+            displaySub.Text = $"{ResolvePresetShortName(app.Settings.BackgroundMode)} · {spacing}行距";
             var srcLabel = string.Equals(app.Settings.PlaybackSource, "auto", StringComparison.OrdinalIgnoreCase)
                 ? "自动识别"
                 : app.Settings.PlaybackSource.Split('.').LastOrDefault() ?? app.Settings.PlaybackSource;
-            var wlText = app.Settings.PreferredSources.Count > 0 ? $"白名单 {app.Settings.PreferredSources.Count} 个" : "不限应用";
-            var permText = app.NowPlaying.HasNotificationAccess() ? "通知已授权" : "待授通知权";
-            audioSubTv.Text = $"{srcLabel} · {wlText} · {permText} · 全局 {FormatSignedSeconds(app.Settings.ManualOffsetSeconds)}";
+            var permText = app.NowPlaying.HasNotificationAccess() ? "通知已授权" : "未授权通知";
+            audioSubTv.Text = $"{srcLabel} · {permText} · {FormatSignedSeconds(app.Settings.ManualOffsetSeconds)}";
 
-            var enabledCount = app.Settings.EnabledLyricsSources.Count > 0
-                ? app.Settings.EnabledLyricsSources.Count
-                : SourceDefinitions.Length;
-            sourcesSubTv.Text = $"已启用 {enabledCount} / {SourceDefinitions.Length} 个词库";
+            sourcesSubTv.Text = string.Join("、", SourceDefinitions
+                .Where(s => app.Settings.EnabledLyricsSources.Count == 0 || app.Settings.EnabledLyricsSources.Contains(s.Id))
+                .Select(s => s.Title));
 
             var engId = app.Settings.EffectiveTranslationEngine;
             var engShort = TranslationEngines.FirstOrDefault(e => string.Equals(e.Id, engId, StringComparison.OrdinalIgnoreCase)).ShortLabel ?? engId;
-            trSubTv.Text = $"{(app.Settings.ShowTranslation ? "已开启" : "已关闭")} · {app.Settings.EffectiveTargetLanguage} · {engShort}";
+            var target = app.Settings.EffectiveTargetLanguage;
+            var language = TargetLanguages.FirstOrDefault(x => x.Id == target).Label ?? target;
+            trSubTv.Text = $"{(app.Settings.ShowTranslation ? language : "已关闭")} · {engShort}";
 
             devSubTv.Text = $"{(app.Settings.TimingDiagnosticsEnabled ? "采样记录中" : "未开启")} · lyrx.log";
         }
 
         UpdateSummaries();
         refreshSummaries = UpdateSummaries;
-        refreshDesktopPreview = updatePreviewCard;
         return page;
     }
 
     // ════════════════════════════════════════════════════════════════
-    // L2-1：音源监听与全局同步
+    // L2-1：音源与同步
     // ════════════════════════════════════════════════════════════════
     private static LinearLayout BuildAudioAndSyncPage(
         Activity ctx,
@@ -776,8 +746,8 @@ internal static partial class SettingsSheetDialog
         var page = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
 
         // 卡片 1：监听音源与权限
-        page.AddView(CreateGroupHeader(ctx, "监听音源与权限"));
-        var audioCard = CreateCard(ctx);
+        page.AddView(CreateGroupHeader(ctx, "音源监听"));
+        var audioCard = CreateSection(ctx);
 
         var sourceOptions = new List<(string Id, string Label)>
         {
@@ -794,17 +764,15 @@ internal static partial class SettingsSheetDialog
             sourceOptions.Add((app.Settings.PlaybackSource, app.Settings.PlaybackSource));
         }
 
-        audioCard.AddView(CreateSubLabel(ctx, "音源选择"));
-        var (sourceDropdown, _) = CreateDarkDropdown(ctx, sourceOptions, app.Settings.PlaybackSource, (_, id) =>
+        var sourceDropdown = ChoiceRow(ctx, "音源选择", sourceOptions, app.Settings.PlaybackSource, id =>
         {
             app.Settings.PlaybackSource = id;
             app.SaveSettings();
             app.NowPlaying.SetSource(app.Settings.PlaybackSource, app.Settings.IncludeBrowsers, app.Settings.PreferredSources);
         });
-        audioCard.AddView(sourceDropdown, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, UiHelpers.Dp(ctx, 38)));
+        audioCard.AddView(sourceDropdown);
 
-        audioCard.AddView(MakeHairline(ctx, 12));
+        audioCard.AddView(MakeHairline(ctx, 4));
 
         var (browserToggle, _) = CreateToggleSwitch(ctx, app.Settings.IncludeBrowsers, val =>
         {
@@ -815,10 +783,10 @@ internal static partial class SettingsSheetDialog
         audioCard.AddView(CreateSettingRow(
             ctx,
             "包含浏览器音频",
-            "识别网页版 Spotify、YouTube Music、Bilibili 等媒体",
+            null,
             browserToggle));
 
-        audioCard.AddView(MakeHairline(ctx, 12));
+        audioCard.AddView(MakeHairline(ctx, 4));
 
         var granted = app.NowPlaying.HasNotificationAccess();
         var permBtn = CreateDarkButton(
@@ -829,17 +797,18 @@ internal static partial class SettingsSheetDialog
             horizontalPadDp: 12,
             fontWeight: UiHelpers.FontWeightSemiBold,
             radiusDp: 8);
+        permBtn.LayoutParameters = new LinearLayout.LayoutParams(Wrap, UiHelpers.Dp(ctx, 38));
         audioCard.AddView(CreateSettingRow(
             ctx,
-            "系统通知使用权",
-            granted ? "已开启，可读取播放器状态与控制进度" : "需在系统设置授权后才能监听正在播放的歌曲",
+            "通知使用权",
+            granted ? null : "需在系统设置授权后才能监听正在播放的歌曲",
             permBtn,
             wrapRightWidth: true));
         page.AddView(audioCard);
 
-        // 卡片 2：自动模式偏好白名单
-        page.AddView(CreateGroupHeader(ctx, "自动模式偏好白名单", topMarginDp: 8));
-        var wlCard = CreateCard(ctx);
+        // 卡片 2：偏好播放器
+        page.AddView(CreateGroupHeader(ctx, "偏好播放器", topMarginDp: 8));
+        var wlCard = CreateSection(ctx);
 
         var wlHeader = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Horizontal };
         wlHeader.SetGravity(GravityFlags.CenterVertical);
@@ -925,12 +894,11 @@ internal static partial class SettingsSheetDialog
         page.AddView(wlCard);
 
         // 卡片 3：同步回中与全局默认偏移
-        page.AddView(CreateGroupHeader(ctx, "同步与全局偏移", topMarginDp: 8));
-        var syncCard = CreateCard(ctx);
+        page.AddView(CreateGroupHeader(ctx, "歌词同步", topMarginDp: 8));
+        var syncCard = CreateSection(ctx);
 
-        syncCard.AddView(CreateSubLabel(ctx, "手动滑动歌词后自动回到当前行"));
         var autoSyncId = app.Settings.AutoSyncSeconds.ToString();
-        var autoSyncSeg = CreateSegmentedControl(ctx, AutoSyncOptions, autoSyncId, id =>
+        var autoSyncSeg = ChoiceRow(ctx, "滚动后恢复同步", AutoSyncOptions, autoSyncId, id =>
         {
             if (int.TryParse(id, out var sec))
             {
@@ -945,19 +913,17 @@ internal static partial class SettingsSheetDialog
 
         var globalHeader = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Horizontal };
         globalHeader.SetGravity(GravityFlags.CenterVertical);
-        var globalTitle = new TextView(ctx) { Text = "全局默认偏移（作用于所有歌曲）" };
+        var globalTitle = new TextView(ctx) { Text = "全局偏移" };
         globalTitle.SetTextColor(TextPrimary);
-        globalTitle.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 13.5f);
+        globalTitle.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 17f);
         UiHelpers.SetFontWeight(globalTitle, UiHelpers.FontWeightSemiBold);
         globalHeader.AddView(globalTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
 
         var globalBadge = new TextView(ctx) { Text = FormatSignedSeconds(app.Settings.ManualOffsetSeconds) };
-        globalBadge.SetTextColor(AccentGreen);
-        globalBadge.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12.5f);
+        globalBadge.SetTextColor(TextPrimary);
+        globalBadge.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 17f);
         UiHelpers.SetFontWeight(globalBadge, UiHelpers.FontWeightBold);
         UiHelpers.SetTabularNumerals(globalBadge);
-        globalBadge.Background = UiHelpers.RoundedRect(ctx, Color.Rgb(24, 46, 32), 7);
-        globalBadge.SetPadding(UiHelpers.Dp(ctx, 8), UiHelpers.Dp(ctx, 3), UiHelpers.Dp(ctx, 8), UiHelpers.Dp(ctx, 3));
         globalHeader.AddView(globalBadge);
         syncCard.AddView(globalHeader, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
@@ -992,9 +958,15 @@ internal static partial class SettingsSheetDialog
                 fontSizeSp: 12f,
                 tabular: true,
                 radiusDp: 9);
-            var lp = new LinearLayout.LayoutParams(0, UiHelpers.Dp(ctx, 36), 1f);
+            var lp = new LinearLayout.LayoutParams(0, UiHelpers.Dp(ctx, 43), 1f);
             if (i < steps.Length - 1) lp.RightMargin = UiHelpers.Dp(ctx, 6);
-            globalStepRow.AddView(btn, lp);
+            if (delta == null)
+            {
+                btn.Background = null;
+                btn.SetTextColor(TextMuted);
+                globalHeader.AddView(btn, new LinearLayout.LayoutParams(UiHelpers.Dp(ctx, 48), UiHelpers.Dp(ctx, 42)));
+            }
+            else globalStepRow.AddView(btn, lp);
         }
         syncCard.AddView(globalStepRow, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
@@ -1002,7 +974,7 @@ internal static partial class SettingsSheetDialog
             BottomMargin = UiHelpers.Dp(ctx, 6),
         });
 
-        var globalHint = new TextView(ctx) { Text = "单曲微调请点击主界面歌名/封面或设置右上角「当前歌曲」。" };
+        var globalHint = new TextView(ctx) { Text = "应用于所有歌曲，可在「当前歌曲」中单独微调。" };
         globalHint.SetTextColor(TextSubtle);
         globalHint.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 11.5f);
         UiHelpers.SetFontWeight(globalHint, UiHelpers.FontWeightRegular);
@@ -1013,18 +985,18 @@ internal static partial class SettingsSheetDialog
     }
 
     // ════════════════════════════════════════════════════════════════
-    // L2-2：歌词搜索源
+    // L2-2：歌词来源
     // ════════════════════════════════════════════════════════════════
     private static LinearLayout BuildSourcesPage(Activity ctx, LyrxApp app, Dialog dialog)
     {
         var page = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
 
-        page.AddView(CreateGroupHeader(ctx, "启用与搜索来源"));
-        var card = CreateCard(ctx);
+        page.AddView(CreateGroupHeader(ctx, "搜索平台"));
+        var card = CreateSection(ctx);
 
         var note = new TextView(ctx)
         {
-            Text = "同时搜索所有已启用的歌词源，并按时间轴完整度与曲目匹配度择优返回。",
+            Text = "同时从已开启的平台查找歌词，至少保留一个来源。",
         };
         note.SetTextColor(TextMuted);
         note.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12f);
@@ -1044,7 +1016,7 @@ internal static partial class SettingsSheetDialog
 
         for (var i = 0; i < SourceDefinitions.Length; i++)
         {
-            if (i > 0) card.AddView(MakeHairline(ctx, 11));
+            if (i > 0) card.AddView(MakeHairline(ctx, 5));
             var (id, title, desc) = SourceDefinitions[i];
             Action<bool>? setChecked = null;
             var (toggleView, setCheckedFn) = CreateToggleSwitch(ctx, enabledSet.Contains(id), val =>
@@ -1069,10 +1041,12 @@ internal static partial class SettingsSheetDialog
             card.AddView(CreateSettingRow(ctx, title, desc, toggleView));
         }
         page.AddView(card);
+        page.AddView(MakeHairline(ctx, 10));
+        page.AddView(CreateTrackRow(ctx, app));
 
         var reloadBtn = CreateDarkButton(
             ctx,
-            "重新搜索当前歌曲（未找到时保留原歌词）",
+            "重新搜索当前歌曲",
             TextPrimary,
             () =>
             {
@@ -1082,13 +1056,13 @@ internal static partial class SettingsSheetDialog
             },
             fontWeight: UiHelpers.FontWeightSemiBold,
             fontSizeSp: 13f,
-            radiusDp: 12);
+            radiusDp: 22);
         page.AddView(reloadBtn, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, UiHelpers.Dp(ctx, 44))
+            Wrap, UiHelpers.Dp(ctx, 44))
         {
-            TopMargin = UiHelpers.Dp(ctx, 6),
+            TopMargin = UiHelpers.Dp(ctx, 6), BottomMargin = UiHelpers.Dp(ctx, 10),
         });
-
+        page.AddView(Label(ctx, "未找到新结果时，将保留现有歌词。", 13, TextMuted));
         return page;
     }
 
@@ -1099,8 +1073,8 @@ internal static partial class SettingsSheetDialog
     {
         var page = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
 
-        page.AddView(CreateGroupHeader(ctx, "双语译文显示"));
-        var displayCard = CreateCard(ctx);
+        page.AddView(CreateLyricsSample(ctx, app, true));
+        var displayCard = CreateSection(ctx);
 
         var (showTrToggle, _) = CreateToggleSwitch(ctx, app.Settings.ShowTranslation, val =>
         {
@@ -1113,10 +1087,10 @@ internal static partial class SettingsSheetDialog
         displayCard.AddView(CreateSettingRow(
             ctx,
             "显示歌词译文",
-            "也可通过主界面底部 文A 按钮随时切换",
+            null,
             showTrToggle));
 
-        displayCard.AddView(MakeHairline(ctx, 11));
+        displayCard.AddView(MakeHairline(ctx, 5));
 
         var (targetOnlyToggle, _) = CreateToggleSwitch(ctx, app.Settings.ShowOnlyTargetTranslation, val =>
         {
@@ -1128,10 +1102,10 @@ internal static partial class SettingsSheetDialog
         displayCard.AddView(CreateSettingRow(
             ctx,
             "只显示目标语言译文",
-            "隐藏非目标语种自带译文（目标语为中文时保留中文自带译文）",
+            null,
             targetOnlyToggle));
 
-        displayCard.AddView(MakeHairline(ctx, 11));
+        displayCard.AddView(MakeHairline(ctx, 5));
 
         var (hideSameToggle, _) = CreateToggleSwitch(ctx, app.Settings.HideSameTranslation, val =>
         {
@@ -1142,21 +1116,20 @@ internal static partial class SettingsSheetDialog
         displayCard.AddView(CreateSettingRow(
             ctx,
             "隐藏与原文相同的译文",
-            "当译文和原文内容完全一致时不重复显示",
+            null,
             hideSameToggle));
         page.AddView(displayCard);
 
         // 卡片 2：目标语言与翻译引擎
-        page.AddView(CreateGroupHeader(ctx, "目标语言与翻译引擎", topMarginDp: 8));
-        var engineCard = CreateCard(ctx);
+        page.AddView(CreateGroupHeader(ctx, "翻译设置", topMarginDp: 8));
+        var engineCard = CreateSection(ctx);
 
         var rawLang = app.Settings.EffectiveTargetLanguage;
         var currentLang = rawLang.StartsWith("EN", StringComparison.OrdinalIgnoreCase) ? "EN" : rawLang;
         if (!TargetLanguages.Any(t => string.Equals(t.Id, currentLang, StringComparison.OrdinalIgnoreCase)))
             currentLang = "ZH";
 
-        engineCard.AddView(CreateSubLabel(ctx, "目标语言"));
-        var langSeg = CreateSegmentedControl(ctx, TargetLanguages, currentLang, id =>
+        engineCard.AddView(ChoiceRow(ctx, "目标语言", TargetLanguages, currentLang, id =>
         {
             app.Settings.TargetLanguage = id;
             app.SaveSettings();
@@ -1164,12 +1137,8 @@ internal static partial class SettingsSheetDialog
             if (app.Settings.ApiTranslationEnabled)
                 _ = app.Coordinator.RetranslateCurrentAsync();
             onAppearanceOrLayoutChanged();
-        });
-        engineCard.AddView(langSeg, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
-
-        engineCard.AddView(MakeHairline(ctx, 12));
-        engineCard.AddView(CreateSubLabel(ctx, "在线机器翻译补充（歌词源无自带译文时使用）"));
+        }));
+        engineCard.AddView(MakeHairline(ctx, 0));
 
         // 条件 API Key 面板
         var keySection = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
@@ -1270,8 +1239,7 @@ internal static partial class SettingsSheetDialog
             TopMargin = UiHelpers.Dp(ctx, 10),
         });
 
-        // 2 列引擎选择网格
-        var engineGrid = BuildEngineChoiceGrid(ctx, activeEngine, id =>
+        engineCard.AddView(ChoiceRow(ctx, "翻译服务", TranslationEngines.Select(e => (e.Id, e.Label)).ToArray(), activeEngine, id =>
         {
             app.Settings.TranslationEngine = id;
             app.Settings.ApiTranslationEnabled = !string.Equals(id, "none", StringComparison.OrdinalIgnoreCase);
@@ -1281,8 +1249,8 @@ internal static partial class SettingsSheetDialog
             if (app.Settings.ApiTranslationEnabled)
                 _ = app.Coordinator.RetranslateCurrentAsync();
             onAppearanceOrLayoutChanged();
-        });
-        engineCard.AddView(engineGrid);
+        }));
+        engineCard.AddView(Label(ctx, "歌曲没有自带译文时，可选择在线翻译服务。", 13, TextMuted));
 
         RefreshKeySection(activeEngine);
         engineCard.AddView(keySection);
@@ -1297,8 +1265,8 @@ internal static partial class SettingsSheetDialog
     private static LinearLayout BuildDiagnosticsPage(Activity ctx, LyrxApp app)
     {
         var page = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
-        page.AddView(CreateGroupHeader(ctx, "同步诊断与日志"));
-        var card = CreateCard(ctx);
+        page.AddView(CreateGroupHeader(ctx, "播放同步"));
+        var card = CreateSection(ctx);
 
         var (timingToggle, _) = CreateToggleSwitch(ctx, app.Settings.TimingDiagnosticsEnabled, val =>
         {
@@ -1308,12 +1276,13 @@ internal static partial class SettingsSheetDialog
         });
         card.AddView(CreateSettingRow(
             ctx,
-            "导出同步诊断日志",
-            "开启后将歌词与歌曲播放采样写入本地 lyrx.log，用于排查同步偏差",
+            "记录同步诊断日志",
+            "记录播放进度和歌词时间，用于排查延迟与跳行",
             timingToggle));
 
         card.AddView(MakeHairline(ctx, 12));
 
+        card.AddView(CreateGroupHeader(ctx, "运行日志", 10));
         var logRow = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Horizontal };
         logRow.SetGravity(GravityFlags.CenterVertical);
         var logHint = new TextView(ctx) { Text = "日志文件：lyrx.log", Ellipsize = TextUtils.TruncateAt.Middle };
@@ -1334,289 +1303,58 @@ internal static partial class SettingsSheetDialog
     }
 
     // ════════════════════════════════════════════════════════════════
-    // 组件构建器（Spotify 原生卡片 / 悬浮预览 / 色块条 / 分段胶囊）
+    // 悬浮预览与通用设置控件
     // ════════════════════════════════════════════════════════════════
-    private static LinearLayout BuildCurrentTrackPill(Activity ctx, LyrxApp app, Action onClick)
+    private static (FrameLayout Card, Action Refresh) BuildDesktopPreviewCard(Activity ctx, LyrxApp app)
     {
-        var pill = new LinearLayout(ctx)
-        {
-            Orientation = global::Android.Widget.Orientation.Horizontal,
-            Background = UiHelpers.RoundedRect(ctx, BgElevated, 15, BorderSubtle, 1f),
-            Clickable = true,
-        };
-        pill.SetGravity(GravityFlags.CenterVertical);
-        pill.SetPadding(UiHelpers.Dp(ctx, 10), 0, UiHelpers.Dp(ctx, 11), 0);
-
-        var dot = new View(ctx)
-        {
-            Background = UiHelpers.RoundedRect(ctx, app.NowPlaying.CurrentTrack is not null ? AccentGreen : TextSubtle, 3.5f),
-        };
-        pill.AddView(dot, new LinearLayout.LayoutParams(UiHelpers.Dp(ctx, 7), UiHelpers.Dp(ctx, 7))
-        {
-            RightMargin = UiHelpers.Dp(ctx, 6),
-        });
-
-        var tv = new TextView(ctx) { Text = "当前歌曲" };
-        tv.SetIncludeFontPadding(false);
-        tv.SetTextColor(TextPrimary);
-        tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12f);
-        UiHelpers.SetFontWeight(tv, UiHelpers.FontWeightSemiBold);
-        pill.AddView(tv);
-
-        pill.Click += (_, _) => onClick();
-        return pill;
-    }
-
-    private static (LinearLayout Card, Action Refresh) BuildDesktopPreviewCard(Context ctx, LyrxApp app)
-    {
-        var card = new LinearLayout(ctx)
-        {
-            Orientation = global::Android.Widget.Orientation.Vertical,
-        };
-        var grad = new GradientDrawable(
-            GradientDrawable.Orientation.TlBr,
-            [Color.Rgb(46, 54, 88).ToArgb(), Color.Rgb(22, 24, 38).ToArgb()]);
-        grad.SetCornerRadius(UiHelpers.Dp(ctx, 16));
-        grad.SetStroke(Math.Max(1, UiHelpers.Dp(ctx, 1)), ColorStateList.ValueOf(Color.Rgb(64, 72, 104)));
-        card.Background = grad;
-        card.SetPadding(UiHelpers.Dp(ctx, 14), UiHelpers.Dp(ctx, 11), UiHelpers.Dp(ctx, 14), UiHelpers.Dp(ctx, 14));
-
-        var topMeta = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Horizontal };
-        topMeta.SetGravity(GravityFlags.CenterVertical);
-
-        var captionLabel = new TextView(ctx) { Text = "悬浮歌词预览" };
-        captionLabel.SetTextColor(Color.Argb(165, 255, 255, 255));
-        captionLabel.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 11f);
-        UiHelpers.SetFontWeight(captionLabel, UiHelpers.FontWeightRegular);
-        topMeta.AddView(captionLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
-
-        var statusBadge = new TextView(ctx);
-        statusBadge.SetIncludeFontPadding(false);
-        statusBadge.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 10.5f);
-        UiHelpers.SetFontWeight(statusBadge, UiHelpers.FontWeightSemiBold);
-        statusBadge.SetPadding(UiHelpers.Dp(ctx, 8), UiHelpers.Dp(ctx, 3), UiHelpers.Dp(ctx, 8), UiHelpers.Dp(ctx, 3));
-        topMeta.AddView(statusBadge);
-        card.AddView(topMeta, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
-        {
-            BottomMargin = UiHelpers.Dp(ctx, 10),
-        });
-
-        var sample = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
-        sample.SetPadding(UiHelpers.Dp(ctx, 8), UiHelpers.Dp(ctx, 6), UiHelpers.Dp(ctx, 8), UiHelpers.Dp(ctx, 6));
-        card.AddView(sample, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
-        var lyricPrimary = new DesktopLyricsTextView(ctx)
-        {
-            Text = "未だにあなたのことを夢にみる",
-            Gravity = GravityFlags.CenterHorizontal,
-        };
-        lyricPrimary.SetTextColor(Color.White);
-        lyricPrimary.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 15.5f);
-        UiHelpers.SetFontWeight(lyricPrimary, UiHelpers.FontWeightSemiBold);
-        lyricPrimary.SetShadowLayer(UiHelpers.Dp(ctx, 4), 0, UiHelpers.Dp(ctx, 1), Color.Argb(170, 0, 0, 0));
-        sample.AddView(lyricPrimary, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
-
-        var lyricTranslation = new DesktopLyricsTextView(ctx)
-        {
-            Text = "至今仍会在梦中与你相见",
-            Gravity = GravityFlags.CenterHorizontal,
-        };
-        lyricTranslation.SetTextColor(Color.Argb(220, 240, 244, 255));
-        lyricTranslation.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12.5f);
-        UiHelpers.SetFontWeight(lyricTranslation, UiHelpers.FontWeightRegular);
-        lyricTranslation.SetShadowLayer(UiHelpers.Dp(ctx, 3), 0, UiHelpers.Dp(ctx, 1), Color.Argb(160, 0, 0, 0));
-        sample.AddView(lyricTranslation, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
-        {
-            TopMargin = UiHelpers.Dp(ctx, 3),
-        });
-
-        var strip = new StatusBarLyricsView(ctx);
-        card.AddView(strip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent,
-            ViewGroup.LayoutParams.WrapContent));
-
+        var card = new FrameLayout(ctx);
+        card.AddView(Artwork(ctx, 8, dim: true), new FrameLayout.LayoutParams(Fill, Fill));
+        var panel = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
+        var pad = UiHelpers.Dp(ctx, 7);
+        panel.SetPadding(pad, pad, pad, pad);
+        card.AddView(panel, new FrameLayout.LayoutParams(Wrap, Wrap, GravityFlags.Center));
+        var main = new StatusBarLyricsView(ctx);
+        var sub = new StatusBarLyricsView(ctx);
+        panel.AddView(main, new LinearLayout.LayoutParams(Wrap, Wrap) { Gravity = GravityFlags.CenterHorizontal });
+        panel.AddView(sub, new LinearLayout.LayoutParams(Wrap, Wrap) { Gravity = GravityFlags.CenterHorizontal });
         void Refresh()
         {
-            var enabled = app.Settings.DesktopLyricsEnabled;
-            var statusBar = app.Settings.StatusBarLyrics;
-            strip.Visibility = statusBar ? ViewStates.Visible : ViewStates.Gone;
-            sample.Visibility = statusBar ? ViewStates.Gone : ViewStates.Visible;
-            if (statusBar)
-            {
-                strip.ApplyStyle(app.Settings.StatusBarStyle);
-                strip.ShowSample(app.Settings.StatusBarStyle, lyricPrimary.Text!, lyricTranslation.Text!);
-            }
-            var locked = app.Settings.DesktopLyricsPositionLocked;
-            card.Alpha = enabled ? 1f : 0.45f;
             var style = app.Settings.DesktopStyle;
-            var (originalSize, translatedSize) = style.FontSizes;
-            lyricPrimary.SetTextSize(global::Android.Util.ComplexUnitType.Sp, originalSize);
-            lyricTranslation.SetTextSize(global::Android.Util.ComplexUnitType.Sp, translatedSize);
-            lyricTranslation.Visibility = (style.ShowTranslation ?? app.Settings.ShowTranslation) ? ViewStates.Visible : ViewStates.Gone;
-            lyricPrimary.OutlineEnabled = lyricTranslation.OutlineEnabled = !style.Capsule;
-            sample.Background = style.Capsule
-                ? UiHelpers.RoundedRect(ctx, Color.Argb(200, 20, 21, 25), 18)
-                : null;
-            if (!enabled)
-            {
-                statusBadge.Text = "已关闭";
-                statusBadge.SetTextColor(TextMuted);
-                statusBadge.Background = UiHelpers.RoundedRect(ctx, Color.Argb(70, 0, 0, 0), 10);
-            }
-            else if (statusBar || app.Settings.DesktopLyricsAutoAnchor)
-            {
-                statusBadge.Text = statusBar ? "状态栏 · 触摸穿透" :
-                    DesktopLyricsAccessibilityService.IsConnected ? "智能吸附 · 触摸穿透" : "待开启无障碍";
-                statusBadge.SetTextColor(AccentGreen);
-                statusBadge.Background = UiHelpers.RoundedRect(ctx, Color.Argb(48, 30, 215, 96), 10);
-            }
-            else if (locked)
-            {
-                statusBadge.Text = "已锁定 · 触摸穿透";
-                statusBadge.SetTextColor(AccentAmber);
-                statusBadge.Background = UiHelpers.RoundedRect(ctx, Color.Argb(55, 255, 196, 96), 10);
-            }
-            else
-            {
-                statusBadge.Text = "可上下拖动 · 长按菜单";
-                statusBadge.SetTextColor(AccentGreen);
-                statusBadge.Background = UiHelpers.RoundedRect(ctx, Color.Argb(48, 30, 215, 96), 10);
-            }
+            panel.Alpha = style.Opacity / 100f;
+            panel.Background = style.Capsule ? UiHelpers.RoundedRect(ctx, Color.Argb(200, 20, 21, 25), 18) : null;
+            main.ApplyRowStyle(style.FontSp, style, false);
+            main.ShowSample("风把夜色吹向街口", style.Karaoke);
+            sub.ApplyRowStyle(style.FontSizes.Translation, style, true);
+            sub.ShowSample("Wind carries dusk to the corner", false);
+            sub.Visibility = (style.ShowTranslation ?? app.Settings.ShowTranslation) ? ViewStates.Visible : ViewStates.Gone;
         }
-
-        Refresh();
         return (card, Refresh);
-    }
-
-    private static HorizontalScrollView BuildHorizontalSwatchStrip(
-        Context ctx,
-        string initialId,
-        Action<string> onPick)
-    {
-        var hScroll = new HorizontalScrollView(ctx)
-        {
-            HorizontalScrollBarEnabled = false,
-        };
-        var row = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Horizontal };
-        row.SetPadding(0, UiHelpers.Dp(ctx, 2), 0, UiHelpers.Dp(ctx, 2));
-
-        var items = new List<(string Id, FrameLayout Ring, TextView Label)>();
-
-        void UpdateSelection(string activeId)
-        {
-            foreach (var (id, ring, label) in items)
-            {
-                var selected = string.Equals(id, activeId, StringComparison.OrdinalIgnoreCase);
-                ring.Background = selected
-                    ? UiHelpers.RoundedRect(ctx, Color.Transparent, 21, Color.White, 2f)
-                    : UiHelpers.RoundedRect(ctx, Color.Transparent, 21, Color.Transparent, 2f);
-                label.SetTextColor(selected ? TextPrimary : TextSubtle);
-                UiHelpers.SetFontWeight(label, selected ? UiHelpers.FontWeightSemiBold : UiHelpers.FontWeightRegular);
-            }
-        }
-
-        for (var i = 0; i < LyricsPalette.ThemePresets.Count; i++)
-        {
-            var preset = LyricsPalette.ThemePresets[i];
-            var capturedId = preset.Id;
-            var shortName = ResolvePresetShortName(preset.Id);
-
-            var col = new LinearLayout(ctx)
-            {
-                Orientation = global::Android.Widget.Orientation.Vertical,
-                Clickable = true,
-            };
-            col.SetGravity(GravityFlags.CenterHorizontal);
-
-            var ringSize = UiHelpers.Dp(ctx, 42);
-            var ring = new FrameLayout(ctx);
-            var dotSize = UiHelpers.Dp(ctx, 32);
-            var dot = BuildSwatchCircle(ctx, preset);
-            ring.AddView(dot, new FrameLayout.LayoutParams(dotSize, dotSize, GravityFlags.Center));
-            col.AddView(ring, new LinearLayout.LayoutParams(ringSize, ringSize));
-
-            var label = new TextView(ctx) { Text = shortName, Gravity = GravityFlags.CenterHorizontal };
-            label.SetMaxLines(1);
-            label.SetIncludeFontPadding(false);
-            label.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 10.5f);
-            col.AddView(label, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
-            {
-                TopMargin = UiHelpers.Dp(ctx, 4),
-            });
-
-            col.Click += (_, _) =>
-            {
-                UpdateSelection(capturedId);
-                onPick(capturedId);
-            };
-            items.Add((capturedId, ring, label));
-
-            var lp = new LinearLayout.LayoutParams(UiHelpers.Dp(ctx, 56), ViewGroup.LayoutParams.WrapContent);
-            if (i < LyricsPalette.ThemePresets.Count - 1) lp.RightMargin = UiHelpers.Dp(ctx, 4);
-            row.AddView(col, lp);
-        }
-
-        UpdateSelection(initialId);
-        hScroll.AddView(row, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent));
-        return hScroll;
-    }
-
-    private static View BuildSwatchCircle(Context ctx, ClassicThemePreset preset)
-    {
-        if (!preset.IsDynamic)
-        {
-            return new View(ctx)
-            {
-                Background = UiHelpers.RoundedRect(ctx, preset.Background, 16, Color.Argb(70, 255, 255, 255), 1f),
-            };
-        }
-
-        bool preview = ReadingPalettePreview.IsSelected(preset.Id);
-        var grad = new GradientDrawable(
-            GradientDrawable.Orientation.TlBr,
-            preview
-                ? [Color.Rgb(8, 102, 83).ToArgb(), Color.Rgb(124, 90, 49).ToArgb()]
-                : [Color.Rgb(68, 126, 168).ToArgb(), Color.Rgb(150, 82, 124).ToArgb()]);
-        grad.SetCornerRadius(UiHelpers.Dp(ctx, 16));
-        grad.SetStroke(Math.Max(1, UiHelpers.Dp(ctx, 1)), ColorStateList.ValueOf(Color.Argb(90, 255, 255, 255)));
-
-        var host = new FrameLayout(ctx) { Background = grad };
-        var tag = new TextView(ctx) { Text = preview ? "新" : "动", Gravity = GravityFlags.Center };
-        tag.SetTextColor(Color.White);
-        tag.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 11f);
-        UiHelpers.SetFontWeight(tag, UiHelpers.FontWeightBold);
-        host.AddView(tag, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
-        return host;
     }
 
     private static LinearLayout CreateSegmentedControl(
         Context ctx,
         IReadOnlyList<(string Id, string Label)> items,
         string initialId,
-        Action<string> onSelected)
+        Action<string> onSelected, bool desktopModes = false)
     {
         var track = new LinearLayout(ctx)
         {
             Orientation = global::Android.Widget.Orientation.Horizontal,
-            Background = UiHelpers.RoundedRect(ctx, BgSegTrack, 10),
+            Background = UiHelpers.RoundedRect(ctx, BgSegTrack, 7),
         };
         var pad = UiHelpers.Dp(ctx, 3);
         track.SetPadding(pad, pad, pad, pad);
 
-        var buttons = new List<(string Id, TextView View)>();
+        var buttons = new List<(string Id, LinearLayout Cell, TextView View)>();
         var currentId = initialId;
 
         void RefreshVisuals()
         {
-            foreach (var (id, tv) in buttons)
+            foreach (var (id, cell, tv) in buttons)
             {
                 var active = string.Equals(id, currentId, StringComparison.OrdinalIgnoreCase);
-                tv.Background = active ? UiHelpers.RoundedRect(ctx, BgSegActive, 7.5f) : null;
+                cell.Selected = active;
+                cell.Background = active ? UiHelpers.RoundedRect(ctx, BgSegActive, 5) : null;
                 tv.SetTextColor(active ? TextPrimary : TextMuted);
                 UiHelpers.SetFontWeight(tv, active ? UiHelpers.FontWeightSemiBold : UiHelpers.FontWeightRegular);
             }
@@ -1633,90 +1371,33 @@ internal static partial class SettingsSheetDialog
             };
             tv.SetMaxLines(1);
             tv.SetIncludeFontPadding(false);
-            tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12.5f);
-            tv.Click += (_, _) =>
+            tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, desktopModes ? 13f : 14f);
+            tv.Clickable = false;
+            var cell = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical,
+                ContentDescription = label, Focusable = true };
+            cell.SetGravity(GravityFlags.Center);
+            if (desktopModes)
+            {
+                var kind = i switch { 0 => ClassicIconKind.FloatMode, 1 => ClassicIconKind.SmartMode, _ => ClassicIconKind.BarMode };
+                cell.AddView(Glyph(ctx, kind, TextPrimary), new LinearLayout.LayoutParams(
+                    UiHelpers.Dp(ctx, 25), UiHelpers.Dp(ctx, 25)) { BottomMargin = UiHelpers.Dp(ctx, 4) });
+            }
+            cell.AddView(tv, new LinearLayout.LayoutParams(Fill, Wrap));
+            cell.Click += (_, _) =>
             {
                 if (string.Equals(currentId, id, StringComparison.OrdinalIgnoreCase)) return;
                 currentId = id;
                 RefreshVisuals();
                 onSelected(id);
             };
-            buttons.Add((id, tv));
-            var lp = new LinearLayout.LayoutParams(0, UiHelpers.Dp(ctx, 32), 1f);
+            buttons.Add((id, cell, tv));
+            var lp = new LinearLayout.LayoutParams(0, UiHelpers.Dp(ctx, desktopModes ? 64 : 38), 1f);
             if (i < items.Count - 1) lp.RightMargin = UiHelpers.Dp(ctx, 3);
-            track.AddView(tv, lp);
+            track.AddView(cell, lp);
         }
 
         RefreshVisuals();
         return track;
-    }
-
-    private static LinearLayout BuildEngineChoiceGrid(Context ctx, string initialId, Action<string> onSelected)
-    {
-        var grid = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
-        var currentId = initialId;
-        var tiles = new List<(string Id, TextView Tile)>();
-
-        void RefreshVisuals()
-        {
-            foreach (var (id, tile) in tiles)
-            {
-                var active = string.Equals(id, currentId, StringComparison.OrdinalIgnoreCase);
-                tile.Background = UiHelpers.RoundedRect(
-                    ctx,
-                    active ? BgSegActive : BgSegTrack,
-                    10,
-                    active ? AccentGreen : BorderSubtle,
-                    active ? 1.2f : 1f);
-                tile.SetTextColor(active ? TextPrimary : TextMuted);
-                UiHelpers.SetFontWeight(tile, active ? UiHelpers.FontWeightSemiBold : UiHelpers.FontWeightRegular);
-            }
-        }
-
-        for (var i = 0; i < TranslationEngines.Length; i += 2)
-        {
-            var row = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Horizontal };
-            for (var col = 0; col < 2; col++)
-            {
-                var idx = i + col;
-                if (idx >= TranslationEngines.Length)
-                {
-                    row.AddView(new View(ctx), new LinearLayout.LayoutParams(0, 1, 1f));
-                    continue;
-                }
-                var (id, label, _) = TranslationEngines[idx];
-                var tile = new TextView(ctx)
-                {
-                    Text = label,
-                    Gravity = GravityFlags.CenterVertical | GravityFlags.Left,
-                    Clickable = true,
-                    Ellipsize = TextUtils.TruncateAt.End,
-                };
-                tile.SetMaxLines(1);
-                tile.SetIncludeFontPadding(false);
-                tile.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12f);
-                tile.SetPadding(UiHelpers.Dp(ctx, 11), 0, UiHelpers.Dp(ctx, 10), 0);
-                tile.Click += (_, _) =>
-                {
-                    if (string.Equals(currentId, id, StringComparison.OrdinalIgnoreCase)) return;
-                    currentId = id;
-                    RefreshVisuals();
-                    onSelected(id);
-                };
-                tiles.Add((id, tile));
-                var lp = new LinearLayout.LayoutParams(0, UiHelpers.Dp(ctx, 38), 1f);
-                if (col == 0) lp.RightMargin = UiHelpers.Dp(ctx, 7);
-                row.AddView(tile, lp);
-            }
-            grid.AddView(row, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
-            {
-                BottomMargin = i + 2 < TranslationEngines.Length ? UiHelpers.Dp(ctx, 7) : 0,
-            });
-        }
-
-        RefreshVisuals();
-        return grid;
     }
 
     private static (LinearLayout Row, TextView Subtitle) CreateNavSummaryRow(
@@ -1731,13 +1412,26 @@ internal static partial class SettingsSheetDialog
             Clickable = true,
         };
         row.SetGravity(GravityFlags.CenterVertical);
-        row.SetPadding(0, UiHelpers.Dp(ctx, 11), 0, UiHelpers.Dp(ctx, 11));
+        row.SetMinimumHeight(UiHelpers.Dp(ctx, 66));
+        row.SetPadding(0, UiHelpers.Dp(ctx, 9), 0, UiHelpers.Dp(ctx, 9));
+        ClassicIconKind? icon = title switch
+        {
+            "应用内歌词" => ClassicIconKind.LyricsLines,
+            "音源与同步" => ClassicIconKind.Waveform,
+            "歌词来源" => ClassicIconKind.Search,
+            "双语与翻译" => ClassicIconKind.Translate,
+            "诊断与日志" => ClassicIconKind.Pulse,
+            _ => null,
+        };
+        if (icon is { } kind)
+            row.AddView(Glyph(ctx, kind, TextPrimary), new LinearLayout.LayoutParams(
+                UiHelpers.Dp(ctx, 23), UiHelpers.Dp(ctx, 23)) { RightMargin = UiHelpers.Dp(ctx, 14) });
 
         var left = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
         var titleTv = new TextView(ctx) { Text = title };
         titleTv.SetTextColor(TextPrimary);
-        titleTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 14f);
-        UiHelpers.SetFontWeight(titleTv, UiHelpers.FontWeightSemiBold);
+        titleTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 15.5f);
+        UiHelpers.SetFontWeight(titleTv, title == "桌面歌词" ? UiHelpers.FontWeightBold : UiHelpers.FontWeightRegular);
         left.AddView(titleTv);
 
         var subTv = new TextView(ctx)
@@ -1779,9 +1473,10 @@ internal static partial class SettingsSheetDialog
             Clickable = true,
         };
         tv.SetTextColor(textColor);
-        tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 13.5f);
+        tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 15f);
         UiHelpers.SetFontWeight(tv, UiHelpers.FontWeightSemiBold);
         tv.SetPadding(0, UiHelpers.Dp(ctx, 12), 0, UiHelpers.Dp(ctx, 12));
+        tv.SetMinimumHeight(UiHelpers.Dp(ctx, 50));
         tv.Click += (_, _) => onClick();
         return tv;
     }
@@ -1789,13 +1484,13 @@ internal static partial class SettingsSheetDialog
     private static TextView CreateGroupHeader(Context ctx, string title, int topMarginDp = 0)
     {
         var tv = new TextView(ctx) { Text = title };
-        tv.SetTextColor(TextSubtle);
-        tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12f);
-        UiHelpers.SetFontWeight(tv, UiHelpers.FontWeightBold);
+        var small = title == "更多设置";
+        tv.SetTextColor(small ? TextMuted : TextPrimary);
+        tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, small ? 13 : 18);
+        UiHelpers.SetFontWeight(tv, small ? UiHelpers.FontWeightRegular : UiHelpers.FontWeightBold);
         tv.LayoutParameters = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
         {
-            LeftMargin = UiHelpers.Dp(ctx, 4),
             TopMargin = UiHelpers.Dp(ctx, topMarginDp),
             BottomMargin = UiHelpers.Dp(ctx, 8),
         };
@@ -1806,7 +1501,7 @@ internal static partial class SettingsSheetDialog
     {
         var tv = new TextView(ctx) { Text = text };
         tv.SetTextColor(TextPrimary);
-        tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 13.5f);
+        tv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 15f);
         UiHelpers.SetFontWeight(tv, UiHelpers.FontWeightSemiBold);
         tv.LayoutParameters = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
@@ -1816,20 +1511,18 @@ internal static partial class SettingsSheetDialog
         return tv;
     }
 
-    private static LinearLayout CreateCard(Context ctx, int verticalPadDp = 14)
+    private static LinearLayout CreateSection(Context ctx, int verticalPadDp = 6)
     {
         var card = new LinearLayout(ctx)
         {
             Orientation = global::Android.Widget.Orientation.Vertical,
-            Background = UiHelpers.RoundedRect(ctx, BgCard, 16),
         };
-        var hPad = UiHelpers.Dp(ctx, 14);
         var vPad = UiHelpers.Dp(ctx, verticalPadDp);
-        card.SetPadding(hPad, vPad, hPad, vPad);
+        card.SetPadding(0, vPad, 0, vPad);
         card.LayoutParameters = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
         {
-            BottomMargin = UiHelpers.Dp(ctx, 12),
+            BottomMargin = UiHelpers.Dp(ctx, 10),
         };
         return card;
     }
@@ -1858,18 +1551,25 @@ internal static partial class SettingsSheetDialog
         var row = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Horizontal };
         row.SetGravity(GravityFlags.CenterVertical);
 
+        row.SetMinimumHeight(UiHelpers.Dp(ctx, subtitle == null ? 46 : 54));
+        if (rightControl is FrameLayout toggle && toggle.Clickable)
+        {
+            toggle.ContentDescription ??= title;
+            row.Click += (_, _) => { if (toggle.Enabled) toggle.PerformClick(); };
+        }
+
         var leftCol = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
         var titleTv = new TextView(ctx) { Text = title };
         titleTv.SetTextColor(TextPrimary);
-        titleTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 13.5f);
-        UiHelpers.SetFontWeight(titleTv, UiHelpers.FontWeightSemiBold);
+        titleTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, title == "桌面歌词" ? 19 : 15.5f);
+        UiHelpers.SetFontWeight(titleTv, title == "桌面歌词" ? UiHelpers.FontWeightBold : UiHelpers.FontWeightRegular);
         leftCol.AddView(titleTv);
 
         if (!string.IsNullOrEmpty(subtitle))
         {
             var subTv = new TextView(ctx) { Text = subtitle };
             subTv.SetTextColor(TextMuted);
-            subTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 11.5f);
+            subTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12.5f);
             UiHelpers.SetFontWeight(subTv, UiHelpers.FontWeightRegular);
             subTv.SetLineSpacing(0f, 1.18f);
             leftCol.AddView(subTv, new LinearLayout.LayoutParams(
@@ -1900,7 +1600,7 @@ internal static partial class SettingsSheetDialog
         Action<bool> onChanged)
     {
         var isChecked = initial;
-        var w = UiHelpers.Dp(ctx, 44);
+        var w = UiHelpers.Dp(ctx, 41);
         var h = UiHelpers.Dp(ctx, 24);
         var thumbSize = UiHelpers.Dp(ctx, 18);
         var inset = UiHelpers.Dp(ctx, 3);
@@ -1910,13 +1610,14 @@ internal static partial class SettingsSheetDialog
         var host = new FrameLayout(ctx)
         {
             Background = trackDrawable,
+            Selected = isChecked,
             Clickable = true,
             LayoutParameters = new LinearLayout.LayoutParams(w, h),
         };
 
         var thumb = new View(ctx)
         {
-            Background = UiHelpers.RoundedRect(ctx, Color.White, 9),
+            Background = UiHelpers.RoundedRect(ctx, BgWindow, 9),
             TranslationX = isChecked ? travelPx : 0f,
         };
         host.AddView(thumb, new FrameLayout.LayoutParams(thumbSize, thumbSize)
@@ -1928,6 +1629,7 @@ internal static partial class SettingsSheetDialog
         void ApplyState(bool next, bool animate)
         {
             isChecked = next;
+            host.Selected = next;
             trackDrawable.SetColor((isChecked ? AccentGreen : SwitchOff).ToArgb());
             var targetX = isChecked ? travelPx : 0f;
             if (animate)
@@ -1952,175 +1654,6 @@ internal static partial class SettingsSheetDialog
         return (host, next => ApplyState(next, animate: false));
     }
 
-    private static (LinearLayout View, Action<string> SetSelectedById) CreateDarkDropdown(
-        Context ctx,
-        IReadOnlyList<(string Id, string Label)> items,
-        string initialId,
-        Action<int, string> onSelected)
-    {
-        var currentIdx = 0;
-        for (var i = 0; i < items.Count; i++)
-        {
-            if (string.Equals(items[i].Id, initialId, StringComparison.OrdinalIgnoreCase))
-            {
-                currentIdx = i;
-                break;
-            }
-        }
-
-        var box = new LinearLayout(ctx)
-        {
-            Orientation = global::Android.Widget.Orientation.Horizontal,
-            Background = UiHelpers.RoundedRect(ctx, BgElevated, 10, BorderSubtle, 1f),
-            Clickable = true,
-        };
-        box.SetGravity(GravityFlags.CenterVertical);
-        box.SetPadding(UiHelpers.Dp(ctx, 12), 0, UiHelpers.Dp(ctx, 10), 0);
-
-        var selectedTv = new TextView(ctx)
-        {
-            Text = items.Count > 0 ? items[currentIdx].Label : "",
-            Ellipsize = TextUtils.TruncateAt.End,
-        };
-        selectedTv.SetMaxLines(1);
-        selectedTv.SetIncludeFontPadding(false);
-        selectedTv.SetTextColor(TextPrimary);
-        selectedTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12.5f);
-        UiHelpers.SetFontWeight(selectedTv, UiHelpers.FontWeightMedium);
-        box.AddView(selectedTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f)
-        {
-            RightMargin = UiHelpers.Dp(ctx, 6),
-        });
-
-        var chevron = new VectorIconView(ctx, ClassicIconKind.ChevronDown);
-        chevron.Configure(ClassicIconKind.ChevronDown, TextMuted, iconFraction: 0.76f);
-        box.AddView(chevron, new LinearLayout.LayoutParams(UiHelpers.Dp(ctx, 14), UiHelpers.Dp(ctx, 14)));
-
-        void UpdateBoxLabel(int idx)
-        {
-            currentIdx = Math.Clamp(idx, 0, Math.Max(0, items.Count - 1));
-            selectedTv.Text = items.Count > 0 ? items[currentIdx].Label : "";
-        }
-
-        PopupWindow? openPopup = null;
-        box.Click += (_, _) =>
-        {
-            if (openPopup is { IsShowing: true })
-            {
-                openPopup.Dismiss();
-                return;
-            }
-            if (items.Count == 0) return;
-
-            var popupCard = new LinearLayout(ctx)
-            {
-                Orientation = global::Android.Widget.Orientation.Vertical,
-                Background = UiHelpers.RoundedRect(ctx, BgPopup, 12, BorderPopup, 1f),
-                Elevation = UiHelpers.Dp(ctx, 12),
-            };
-            var pad = UiHelpers.Dp(ctx, 5);
-            popupCard.SetPadding(pad, pad, pad, pad);
-
-            var scroll = new ScrollView(ctx) { VerticalScrollBarEnabled = false };
-            var listCol = new LinearLayout(ctx) { Orientation = global::Android.Widget.Orientation.Vertical };
-            scroll.AddView(listCol, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
-
-            var screenW = ctx.Resources?.DisplayMetrics?.WidthPixels ?? 1080;
-            var popupW = Math.Clamp(
-                Math.Max(box.Width, UiHelpers.Dp(ctx, 210)),
-                UiHelpers.Dp(ctx, 180),
-                (int)(screenW * 0.86));
-
-            var popup = new PopupWindow(popupCard, popupW, ViewGroup.LayoutParams.WrapContent, focusable: true)
-            {
-                OutsideTouchable = true,
-                Elevation = UiHelpers.Dp(ctx, 12),
-            };
-            popup.SetBackgroundDrawable(new ColorDrawable(Color.Transparent));
-            popup.DismissEvent += (_, _) =>
-            {
-                chevron.Animate()?.Rotation(0f)?.SetDuration(160)?.Start();
-                openPopup = null;
-            };
-
-            for (var i = 0; i < items.Count; i++)
-            {
-                var idx = i;
-                var active = idx == currentIdx;
-                var itemRow = new LinearLayout(ctx)
-                {
-                    Orientation = global::Android.Widget.Orientation.Horizontal,
-                    Clickable = true,
-                };
-                itemRow.SetGravity(GravityFlags.CenterVertical);
-                itemRow.SetPadding(UiHelpers.Dp(ctx, 10), UiHelpers.Dp(ctx, 9), UiHelpers.Dp(ctx, 10), UiHelpers.Dp(ctx, 9));
-                if (active)
-                    itemRow.Background = UiHelpers.RoundedRect(ctx, BgSegActive, 7);
-
-                var labelTv = new TextView(ctx)
-                {
-                    Text = items[i].Label,
-                    Ellipsize = TextUtils.TruncateAt.End,
-                };
-                labelTv.SetMaxLines(1);
-                labelTv.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12.5f);
-                labelTv.SetTextColor(active ? AccentGreen : TextPrimary);
-                UiHelpers.SetFontWeight(labelTv, active ? UiHelpers.FontWeightBold : UiHelpers.FontWeightRegular);
-                itemRow.AddView(labelTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
-
-                if (active)
-                {
-                    var check = new TextView(ctx) { Text = "✓" };
-                    check.SetTextColor(AccentGreen);
-                    check.SetTextSize(global::Android.Util.ComplexUnitType.Sp, 12);
-                    UiHelpers.SetFontWeight(check, UiHelpers.FontWeightBold);
-                    itemRow.AddView(check, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
-                    {
-                        LeftMargin = UiHelpers.Dp(ctx, 8),
-                    });
-                }
-
-                itemRow.Click += (_, _) =>
-                {
-                    popup.Dismiss();
-                    if (currentIdx != idx)
-                    {
-                        UpdateBoxLabel(idx);
-                        onSelected(idx, items[idx].Id);
-                    }
-                };
-                listCol.AddView(itemRow, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
-            }
-
-            var maxH = UiHelpers.Dp(ctx, 250);
-            scroll.Measure(
-                View.MeasureSpec.MakeMeasureSpec(Math.Max(1, popupW - pad * 2), MeasureSpecMode.Exactly),
-                View.MeasureSpec.MakeMeasureSpec(0, MeasureSpecMode.Unspecified));
-            popupCard.AddView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MatchParent,
-                scroll.MeasuredHeight > maxH ? maxH : ViewGroup.LayoutParams.WrapContent));
-
-            openPopup = popup;
-            chevron.Animate()?.Rotation(180f)?.SetDuration(160)?.Start();
-            popup.ShowAsDropDown(box, 0, UiHelpers.Dp(ctx, 4));
-        };
-
-        return (box, targetId =>
-        {
-            for (var i = 0; i < items.Count; i++)
-            {
-                if (string.Equals(items[i].Id, targetId, StringComparison.OrdinalIgnoreCase))
-                {
-                    UpdateBoxLabel(i);
-                    break;
-                }
-            }
-        });
-    }
-
     private static Button CreateDarkButton(
         Context ctx,
         string label,
@@ -2135,7 +1668,7 @@ internal static partial class SettingsSheetDialog
         var btn = new Button(ctx)
         {
             Text = label,
-            Background = UiHelpers.RoundedRect(ctx, BgElevated, radiusDp, BorderSubtle, 1f),
+            Background = UiHelpers.RoundedRect(ctx, BgWindow, radiusDp, BorderPopup, 1f),
             Gravity = GravityFlags.Center,
         };
         btn.SetAllCaps(false);
@@ -2173,22 +1706,34 @@ internal static partial class SettingsSheetDialog
         return edit;
     }
 
-    private static string ResolvePresetShortName(string presetId)
+    private static string ResolvePresetShortName(string? presetId)
     {
+        if (string.Equals(presetId, "black", StringComparison.OrdinalIgnoreCase)) presetId = "midnight";
         foreach (var preset in LyricsPalette.ThemePresets)
         {
             if (string.Equals(preset.Id, presetId, StringComparison.OrdinalIgnoreCase))
             {
-                if (ReadingPalettePreview.IsSelected(preset.Id)) return "取色预览";
-                if (preset.IsDynamic) return "跟随封面";
+                if (ReadingPalettePreview.IsSelected(preset.Id)) return "封面取色（预览）";
+                if (preset.IsDynamic) return "原版动态取色";
                 return preset.Label.Split('（')[0];
             }
         }
-        return "跟随封面";
+        return "原版动态取色";
     }
 
     private static string FormatSignedSeconds(double value) =>
         Math.Abs(value) < 0.005 ? "0.0s" : $"{value:+0.0;-0.0;0.0}s";
+
+    // Some Android versions already inset the dialog below the cutout.
+    private static void ApplySafeTop(Activity activity, View root, bool calibrating)
+    {
+        if (!root.IsAttachedToWindow) return;
+        var safe = ResolveTopSafeInset(activity);
+        if (calibrating) safe = StatusBarTopInset(activity, safe);
+        var location = new int[2];
+        root.GetLocationOnScreen(location);
+        root.SetPadding(0, Math.Max(0, safe - location[1]), 0, 0);
+    }
 
     private static int ResolveTopSafeInset(Activity activity)
     {

@@ -17,6 +17,7 @@ internal static class Program
     {
         CheckFixtures();
         CheckVividBackgrounds();
+        CheckAreaSampling();
         if (args.Length == 0) return;
         if (args.Length != 2) throw new ArgumentException("Expected <manifest directory> <output.json>");
 
@@ -41,14 +42,14 @@ internal static class Program
             // Preserve the full-resolution reference independently of the Windows decode cap.
             var full = Check(id, SampleOriginal(bytes));
             var bitmap = ClassicLyricsPalette.DecodeCover(bytes);
-            var pixels = ClassicLyricsPalette.SamplePixels(bitmap);
+            var pixels = ClassicLyricsPalette.SampleReadingPixels(bitmap);
             var start = Stopwatch.GetTimestamp();
-            var live = ExtractFromBgra32(pixels);
+            var live = ExtractFromArgb32(pixels);
             var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             timings.Add(ms);
             if (live != Check(id, pixels)) throw new InvalidOperationException($"Unstable thumbnail {id}");
             // Isolate app logic from platform-specific bitmap decoding.
-            android.SetPixels(MemoryMarshal.Cast<byte, int>(pixels).ToArray());
+            android.SetPixels(pixels);
             if (android.ResolveAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult() != live)
                 throw new InvalidOperationException($"Android preview differs for {id}");
             if (Math.Max(bitmap.PixelWidth, bitmap.PixelHeight) < 1024 && live != full)
@@ -68,7 +69,7 @@ internal static class Program
         JsonSerializer.Serialize(report, new { stats, rows }, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    static byte[] SampleOriginal(byte[] bytes)
+    static int[] SampleOriginal(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes);
         var bmp = new BitmapImage();
@@ -77,13 +78,13 @@ internal static class Program
         bmp.StreamSource = stream;
         bmp.EndInit();
         bmp.Freeze();
-        return ClassicLyricsPalette.SamplePixels(bmp);
+        return ClassicLyricsPalette.SampleReadingPixels(bmp);
     }
 
-    static CoverReadingPalette Check(string id, byte[] pixels)
+    static CoverReadingPalette Check(string id, int[] pixels)
     {
-        var p = ExtractFromBgra32(pixels);
-        if (p != ExtractFromBgra32(pixels) || p != ExtractFromArgb32(MemoryMarshal.Cast<byte, int>(pixels)))
+        var p = ExtractFromArgb32(pixels);
+        if (p != ExtractFromArgb32(pixels) || p != ExtractFromBgra32(MemoryMarshal.AsBytes(pixels.AsSpan())))
             throw new InvalidOperationException($"Unstable or mismatched pixel formats for {id}");
         var wc = WhiteContrast(p.Background);
         var sc = PairContrast(p.Subdued, p.Background);
@@ -98,7 +99,7 @@ internal static class Program
             new(0, 255, 255), new(0, 0, 255), new(255, 0, 180)];
         foreach (var color in colors)
         {
-            var palette = Check(color.ToHex(), [color.B, color.G, color.R, 255]);
+            var palette = Check(color.ToHex(), [unchecked((int)0xff000000) | color.R << 16 | color.G << 8 | color.B]);
             var bg = palette.Background;
             var (hue, sat, _) = ToHsl(bg.R, bg.G, bg.B);
             var originalHue = ToHsl(color.R, color.G, color.B).Hue;
@@ -110,6 +111,19 @@ internal static class Program
         Console.WriteLine("PASS: 6 vivid cover checks");
     }
 
+    static void CheckAreaSampling()
+    {
+        // Two opaque red pixels and two transparent pixels per output cell.
+        var stripes = Enumerable.Range(0, 256)
+            .Select(i => i % 4 < 2 ? unchecked((int)0xffff0000) : 0).ToArray();
+        var bitmap = BitmapSource.Create(256, 1, 96, 96, System.Windows.Media.PixelFormats.Bgra32,
+            null, stripes, 256 * 4);
+        var samples = ClassicLyricsPalette.SampleReadingPixels(bitmap);
+        if (samples.Length != 64 || samples.Any(p => p != unchecked((int)0x80ff0000)))
+            throw new InvalidOperationException("Transparent stripes lost their area or color");
+        Console.WriteLine("PASS: alpha-weighted area sampling");
+    }
+
     static void CheckFixtures()
     {
         var neutral = Check("missing", []);
@@ -119,7 +133,7 @@ internal static class Program
         for (int n = 1; n <= 13; n++)
         {
             var file = Directory.GetFiles(path, $"T{n:D2}_*.png").Single();
-            var p = Check(Path.GetFileName(file), ClassicLyricsPalette.SamplePixels(
+            var p = Check(Path.GetFileName(file), ClassicLyricsPalette.SampleReadingPixels(
                 ClassicLyricsPalette.DecodeCover(File.ReadAllBytes(file))));
             var c = p.Background;
             bool ok = n switch

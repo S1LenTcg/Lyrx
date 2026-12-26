@@ -7,6 +7,7 @@ namespace Musebase.Android.UI;
 
 internal enum ClassicIconKind
 {
+    LyricsLines, Waveform, Search, Pulse, FloatMode, SmartMode, BarMode,
     Previous,
     Play,
     Pause,
@@ -85,6 +86,40 @@ internal static class ClassicIconRenderer
 
         switch (kind)
         {
+            case ClassicIconKind.LyricsLines:
+                canvas.DrawLine(3, 5, 21, 5, strokePaint);
+                canvas.DrawLine(3, 12, 16, 12, strokePaint);
+                canvas.DrawLine(3, 19, 19, 19, strokePaint);
+                break;
+            case ClassicIconKind.Waveform:
+                for (int i = -2; i <= 2; i++)
+                {
+                    var halfHeight = 10 - 3.5f * Math.Abs(i);
+                    canvas.DrawLine(12 + 4.5f * i, 12 - halfHeight, 12 + 4.5f * i, 12 + halfHeight, strokePaint);
+                }
+                break;
+            case ClassicIconKind.Search:
+                canvas.DrawCircle(10, 10, 7, strokePaint);
+                canvas.DrawLine(15, 15, 21, 21, strokePaint);
+                break;
+            case ClassicIconKind.Pulse:
+                path.MoveTo(2, 12); path.LineTo(7, 12); path.LineTo(10, 3);
+                path.LineTo(14, 21); path.LineTo(17, 12); path.LineTo(22, 12);
+                canvas.DrawPath(path, strokePaint);
+                break;
+            case ClassicIconKind.FloatMode:
+            case ClassicIconKind.SmartMode:
+            case ClassicIconKind.BarMode:
+                strokePaint.StrokeWidth = 1.6f;
+                canvas.DrawRoundRect(3, 3, 21, 21, 2, 2, strokePaint);
+                if (kind == ClassicIconKind.BarMode) canvas.DrawLine(3, 8, 21, 8, strokePaint);
+                else if (kind == ClassicIconKind.SmartMode) canvas.DrawRoundRect(6, 14, 18, 18, 1, 1, strokePaint);
+                else
+                {
+                    canvas.DrawLine(6, 10, 18, 10, strokePaint);
+                    canvas.DrawLine(9, 14, 15, 14, strokePaint);
+                }
+                break;
             case ClassicIconKind.Play:
                 path.MoveTo(6.5f, 3.5f);
                 path.LineTo(19.5f, 12f);

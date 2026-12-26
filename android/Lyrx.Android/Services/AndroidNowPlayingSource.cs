@@ -46,7 +46,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     private bool _monitoring;
 
     private PlaybackSample? _sample;
-    private NetEasePlaybackClock? _netEaseClock;
+    private MediaSessionClock _sessionClock = new();
     private string? _lastTrackIdentity;
     private long _diagLastUpdateTime = -1;
     private long _diagLastReportedMs = -1;
@@ -125,7 +125,8 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
         if (!_monitoring) return;
         // Some players replace a session or update its state without delivering a callback.
         Start();
-        if (_monitoring) _handler.PostDelayed(_reconcile, 2500);
+        if (_monitoring) _handler.PostDelayed(_reconcile, IsPlaying && LyrxApp.Instance.Settings.DesktopLyricsEnabled
+            && !LyrxApp.Instance.HasVisibleActivity ? 1000 : 2500);
     }
 
     public void SetSource(string? mode, bool includeBrowsers, IEnumerable<string>? preferredSources = null)
@@ -158,6 +159,35 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
         catch
         {
             return Array.Empty<string>();
+        }
+    }
+
+    private bool _sampledCover;
+    private int? _coverHighlight;
+    internal event Action? CoverHighlightChanged;
+    internal void SetCoverHighlight(int? rgb)
+    {
+        bool changed = !_sampledCover || _coverHighlight != rgb;
+        _sampledCover = true;
+        _coverHighlight = rgb;
+        if (changed) CoverHighlightChanged?.Invoke();
+    }
+
+    // Background playback can run without MainActivity. Read the session bitmap
+    // once on demand, never open a URL or retain artwork for the overlay.
+    internal int? CoverHighlight
+    {
+        get
+        {
+            if (_sampledCover) return _coverHighlight;
+            try
+            {
+                var pixels = UI.LyricsPalette.SamplePixels(GetCurrentArtworkBitmap());
+                UI.LyricsPalette.FromPixels(pixels, out _coverHighlight);
+            }
+            catch (Exception) { _coverHighlight = null; }
+            _sampledCover = true;
+            return _coverHighlight;
         }
     }
 
@@ -350,7 +380,8 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
                 }
                 _activeController = picked;
                 _sample = null;
-                _netEaseClock = picked?.PackageName == "com.netease.cloudmusic" ? new() : null;
+                // The timestamp belongs to a session token, not an app or a song title.
+                _sessionClock = new();
                 if (_activeController is not null)
                 {
                     try { _activeController.RegisterCallback(_controllerCallback, _handler); } catch { }
@@ -457,7 +488,9 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
         var wasWaiting = WaitingAtEnd;
 
         _sample = nextSample;
-        WaitingAtEnd = nextPlaying && nextTrack is not null && _netEaseClock?.WaitingAtEnd == true;
+        // The end-of-track troubleshooting action opens NetEase, so keep it app-specific.
+        WaitingAtEnd = nextPlaying && nextTrack?.SourceAppId == "com.netease.cloudmusic" && _sessionClock.WaitingAtEnd;
+        if (identityChanged) _sampledCover = false;
         CurrentTrack = nextTrack;
         _lastTrackIdentity = trackIdentity;
         IsPlaying = nextPlaying;
@@ -485,16 +518,16 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
         var speed = float.IsFinite(state.PlaybackSpeed) && state.PlaybackSpeed > 0.05f
             ? state.PlaybackSpeed : 1f;
         var clock = now;
-        if (_netEaseClock is { } netEase && track is not null)
+        if (track is not null)
         {
-            var estimating = netEase.Estimating;
-            (position, clock) = netEase.Observe(track.Title, position, reportedTime,
+            var estimating = _sessionClock.Estimating;
+            (position, clock) = _sessionClock.Observe(track.Title, position, reportedTime,
                 state.State == PlaybackStateCode.Playing, speed, now, (long?)track.Duration?.TotalMilliseconds,
-                track.Artist);
-            if (TimingDiagnostics && estimating != netEase.Estimating)
-                AndroidLog.Write(netEase.Estimating
-                    ? "[media] 网易云进度缺失或沿用旧曲目，启用本地计时"
-                    : "[media] 网易云进度已恢复");
+                track.Artist, track.Album);
+            if (TimingDiagnostics && estimating != _sessionClock.Estimating)
+                AndroidLog.Write(_sessionClock.Estimating
+                    ? "[media] 进度缺失或沿用旧曲目，启用本地计时"
+                    : "[media] 进度已恢复");
         }
         else if (reportedTime > 0 && reportedTime <= now)
             clock = reportedTime;
@@ -561,6 +594,7 @@ public sealed class AndroidNowPlayingSource : Java.Lang.Object, INowPlayingSourc
     {
         public override void OnMetadataChanged(MediaMetadata? metadata)
         {
+            owner._sampledCover = false;
             owner.RefreshFromActiveController();
             owner.ArtworkChanged?.Invoke();
         }

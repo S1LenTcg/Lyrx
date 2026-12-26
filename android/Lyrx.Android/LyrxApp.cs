@@ -16,7 +16,11 @@ namespace Musebase.Android;
 [Application(Label = LyrxApp.AppLabel, Theme = "@style/LyrxTheme")]
 public sealed class LyrxApp : Application, Application.IActivityLifecycleCallbacks
 {
-#if LYRX_PALETTE_PREVIEW
+#if LYRX_OVERLAY_PREVIEW
+    internal const string AppLabel = "Lyrx 悬浮测试";
+    internal const string MediaLabel = "Lyrx 悬浮测试 · 播放状态监听";
+    internal const string ComponentPrefix = "app.lyrx.overlaytest";
+#elif LYRX_PALETTE_PREVIEW
     internal const string AppLabel = "Lyrx 取色预览";
     internal const string MediaLabel = "Lyrx 取色预览 · 播放状态监听";
     internal const string ComponentPrefix = "app.lyrx.palette";

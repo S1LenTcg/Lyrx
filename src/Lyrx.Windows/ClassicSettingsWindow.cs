@@ -2,72 +2,50 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Data;
-using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shapes;
-using System.Windows.Shell;
 using Musebase.Core.Search;
+using Musebase.Engine;
 using Musebase.Windows.Services;
-using Path = System.Windows.Shapes.Path;
 
 namespace Musebase.Windows;
 
-internal sealed class ClassicSettingsWindow : Window
+internal sealed partial class ClassicSettingsWindow : Window
 {
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
+    private readonly AppSettings _settings;
+    private readonly Action _save;
+    private readonly Action _onChanged;
+    private readonly Func<(ImageSource? Image, Color Background, Color Subdued)> _cover;
+    private FontFamily _lyricsFont = ClassicLyricsFonts.Family;
 
-    private static readonly Brush BgWindow = FrozenBrush(18, 18, 18);
-    private static readonly Brush BgSidebar = FrozenBrush(14, 14, 14);
-    private static readonly Brush BgCard = FrozenBrush(26, 26, 26);
-    private static readonly Brush BgInput = FrozenBrush(38, 38, 38);
-    private static readonly Brush BgInputHover = FrozenBrush(48, 48, 48);
-    private static readonly Brush BgPopup = FrozenBrush(32, 32, 32);
-    private static readonly Brush BgNavActive = FrozenBrush(40, 40, 40);
-    private static readonly Brush BgNavHover = FrozenBrush(28, 28, 28);
-    private static readonly Brush BorderSubtle = FrozenBrush(46, 46, 46);
-    private static readonly Brush BorderPopup = FrozenBrush(64, 64, 64);
-    private static readonly Brush TextPrimary = Brushes.White;
-    private static readonly Brush TextMuted = FrozenBrush(167, 167, 167);
-    private static readonly Brush TextDim = FrozenBrush(115, 115, 115);
-    private static readonly Brush AccentGreen = FrozenBrush(30, 215, 96);
-    private static readonly Brush SwitchOff = FrozenBrush(68, 68, 68);
-
-    private static readonly (string Code, string Label)[] TargetLanguages =
+    private static readonly (string Id, string Label)[] TargetLanguages =
     [
-        ("ZH", "简体中文 (ZH)"),
-        ("ZH-HANT", "繁體中文 (ZH-HANT)"),
-        ("EN", "English (EN)"),
-        ("JA", "日本語 (JA)"),
-        ("KO", "韩语 (KO)"),
+        ("ZH", "简体中文"), ("ZH-HANT", "繁體中文"), ("EN", "English"), ("JA", "日本語"), ("KO", "한국어"),
     ];
 
     private static readonly (string Id, string Label)[] TranslationEngines =
     [
-        ("none", "仅使用歌词源自带翻译（推荐 / 免 Key）"),
-        ("mymemory", "MyMemory（免费在线机器翻译）"),
-        ("deepl", "DeepL API"),
-        ("google", "Google Cloud Translation"),
-        ("openrouter", "OpenRouter (AI 大模型翻译)"),
+        ("none", "仅使用歌词源译文"), ("mymemory", "MyMemory"), ("deepl", "DeepL API"),
+        ("google", "Google Cloud Translation"), ("openrouter", "OpenRouter"),
     ];
 
     private static readonly (string Id, string Title, string Subtitle)[] SourceDefinitions =
     [
-        ("netease", "网易云音乐 (NetEase)", "官方时间轴歌词，内置优质中译"),
-        ("qqmusic", "QQ 音乐 (QQMusic)", "官方时间轴歌词，内置双语翻译"),
-        ("kugou", "酷狗音乐 (Kugou)", "海量华语与日韩曲库时间轴歌词"),
-        ("lrclib", "LRCLIB (国际开源曲库)", "欧美与全球曲目同步歌词库"),
+        ("netease", "网易云音乐", "逐字歌词与中文翻译"),
+        ("qqmusic", "QQ 音乐", "同步歌词与双语翻译"),
+        ("kugou", "酷狗音乐", "华语、日韩歌曲"),
+        ("lrclib", "LRCLIB", "国际开源歌词库"),
     ];
-
-    private readonly Action _syncExternalUi;
 
     public ClassicSettingsWindow(
         AppSettings settings,
         IReadOnlyList<string> availablePlayers,
+        Func<TrackInfo?> getTrack,
+        Func<(ImageSource? Image, Color Background, Color Subdued)> getCover,
         Func<string> getTrackSummary,
         Func<double> getOffset,
         Action<double?> adjustOffset,
@@ -77,854 +55,441 @@ internal sealed class ClassicSettingsWindow : Window
         Action exportLrc,
         Action markWrong,
         Action<FontFamily> onFontChanged,
-        Action onChanged)
+        Action onPaletteChanged,
+        Action onChanged,
+        Action? save = null)
     {
-        Title = "设置 · Lyrx";
-        Icon = TrayIcon.LoadAppIcon();
-        Width = 620;
-        Height = 472;
-        MinWidth = 560;
-        MinHeight = 430;
-        WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
-        Background = BgWindow;
-        Foreground = TextPrimary;
-        FontFamily = ClassicLyricsFonts.Body;
-
-        WindowChrome.SetWindowChrome(this, new WindowChrome
+        _settings = settings;
+        _save = save ?? settings.Save;
+        _onChanged = onChanged;
+        _cover = getCover;
+        Resources.MergedDictionaries.Add(new ResourceDictionary
         {
-            CaptionHeight = 0,
-            GlassFrameThickness = new Thickness(0),
-            ResizeBorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(0),
-            UseAeroCaptionButtons = false,
+            Source = new Uri("/Lyrx;component/SettingsStyles.xaml", UriKind.Relative),
         });
-
-        SourceInitialized += (_, _) =>
-        {
-            try
-            {
-                var hwnd = new WindowInteropHelper(this).Handle;
-                var pref = DwmwcpRound;
-                _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref pref, sizeof(int));
-            }
-            catch { }
-        };
-
-        var outerBorder = new Border
-        {
-            BorderBrush = BorderSubtle,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Background = BgWindow,
-            ClipToBounds = true,
-        };
-
-        var root = new DockPanel();
-        outerBorder.Child = root;
-        Content = outerBorder;
-
-        // ---- 顶部标题栏（可拖动） ----
-        var header = new DockPanel();
-        var headerBorder = new Border
-        {
-            Height = 48,
-            Padding = new Thickness(20, 0, 12, 0),
-            Background = BgSidebar,
-            Child = header,
-        };
-        headerBorder.MouseLeftButtonDown += (_, e) =>
-        {
-            if (e.LeftButton == MouseButtonState.Pressed) DragMove();
-        };
-
-        var closeBtn = new Button
-        {
-            Content = new ClassicTransportGlyph(ClassicTransportIcon.Close),
-            Width = 32,
-            Height = 32,
-            Foreground = TextMuted,
-            Background = Brushes.Transparent,
-            BorderBrush = Brushes.Transparent,
-            Cursor = Cursors.Hand,
-            FocusVisualStyle = null,
-            ToolTip = "关闭 (Esc)",
-            Template = FlatIconButtonTemplate(),
-        };
-        ((ClassicTransportGlyph)closeBtn.Content).SetBinding(
-            ClassicTransportGlyph.TintProperty,
-            new System.Windows.Data.Binding(nameof(Button.Foreground)) { Source = closeBtn });
-        closeBtn.Click += (_, _) => Close();
-        DockPanel.SetDock(closeBtn, Dock.Right);
-        header.Children.Add(closeBtn);
-
-        var headerTitle = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        headerTitle.Children.Add(new ClassicTransportGlyph(ClassicTransportIcon.Settings)
-        {
-            Tint = AccentGreen,
-            Width = 20,
-            Height = 20,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0),
-        });
-        headerTitle.Children.Add(new TextBlock
-        {
-            Text = "设置",
-            FontSize = 16,
-            FontWeight = FontWeights.Bold,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 1.5, 0, 0),
-        });
-        header.Children.Add(headerTitle);
-
-        DockPanel.SetDock(headerBorder, Dock.Top);
-        root.Children.Add(headerBorder);
-        var topDivider = new Border
-        {
-            Height = 1,
-            Background = BorderSubtle,
-        };
-        DockPanel.SetDock(topDivider, Dock.Top);
-        root.Children.Add(topDivider);
-
-        // ---- 主体：左侧导航 + 右侧内容页 ----
-        var mainGrid = new Grid();
-        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(154) });
-        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
-        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        root.Children.Add(mainGrid);
-
-        var navPanel = new StackPanel
-        {
-            Background = BgSidebar,
-            Margin = new Thickness(0),
-        };
-        var navInner = new StackPanel { Margin = new Thickness(10, 12, 10, 12) };
-        navPanel.Children.Add(navInner);
-        Grid.SetColumn(navPanel, 0);
-        mainGrid.Children.Add(navPanel);
-
-        var divider = new Border { Background = BorderSubtle };
-        Grid.SetColumn(divider, 1);
-        mainGrid.Children.Add(divider);
-
-        var pageScroll = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Padding = new Thickness(18, 14, 18, 16),
-            Resources = { [typeof(ScrollBar)] = CreateDarkScrollBarStyle() },
-        };
-        var pageHost = new Grid();
-        pageScroll.Content = pageHost;
-        Grid.SetColumn(pageScroll, 2);
-        mainGrid.Children.Add(pageScroll);
-
-        var suppressingEvents = false;
-        void SaveAndNotify()
-        {
-            if (suppressingEvents) return;
-            settings.Save();
-            onChanged();
-        }
-
-        // =====================================================================
-        // 分页 1：播放与窗口
-        // =====================================================================
-        var pageGeneral = new StackPanel();
-        AddFontSettings(pageGeneral, settings, onFontChanged);
-
-        var sourceCard = AddSectionCard(pageGeneral, "播放源（音频适配）");
-        sourceCard.Children.Add(HintLabel("选择要跟随显示歌词的音乐播放器（基于系统 SMTC 媒体会话）："));
-
-        var playerModes = new List<string> { "auto" };
-        var playerLabels = new List<string> { "自动检测正在播放的音乐应用（推荐）" };
-
-        var allSources = availablePlayers
-            .Concat(string.Equals(settings.PlaybackSource, "auto", StringComparison.OrdinalIgnoreCase)
-                ? []
-                : [settings.PlaybackSource])
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        foreach (var id in allSources)
-        {
-            playerModes.Add(id);
-            var running = availablePlayers.Contains(id, StringComparer.OrdinalIgnoreCase);
-            var displayName = NowPlayingService.FormatSourceDisplayName(id);
-            playerLabels.Add(running ? $"锁定：{displayName}（正在运行）" : $"锁定：{displayName}（当前未运行）");
-        }
-
-        var selectedPlayerIdx = Math.Max(0, playerModes.FindIndex(
-            m => string.Equals(m, settings.PlaybackSource, StringComparison.OrdinalIgnoreCase)));
-        var (playerDropdown, _) = CreateDarkDropdown(playerLabels, selectedPlayerIdx, idx =>
-        {
-            settings.PlaybackSource = playerModes[Math.Clamp(idx, 0, playerModes.Count - 1)];
-            SaveAndNotify();
-        });
-        playerDropdown.Margin = new Thickness(0, 2, 0, 10);
-        sourceCard.Children.Add(playerDropdown);
-
-        var browserToggle = CreateToggleSwitch(settings.IncludeBrowsers, val =>
-        {
-            settings.IncludeBrowsers = val;
-            SaveAndNotify();
-        });
-        sourceCard.Children.Add(CreateSettingRow(
-            "包含浏览器音频",
-            "识别网页版 Spotify、YouTube Music、Bilibili 等浏览器媒体",
-            browserToggle));
-
-        sourceCard.Children.Add(CreateDivider());
-        AddNetEasePluginSettings(sourceCard);
-        sourceCard.Children.Add(CreateDivider());
-
-        var preferredHeader = new DockPanel { Margin = new Thickness(0, 2, 0, 4) };
-        var clearPreferredBtn = SmallToolButton("清空限制");
-        clearPreferredBtn.Margin = new Thickness(8, 0, 0, 0);
-        DockPanel.SetDock(clearPreferredBtn, Dock.Right);
-        preferredHeader.Children.Add(clearPreferredBtn);
-        preferredHeader.Children.Add(new TextBlock
-        {
-            Text = "自动模式偏好播放器（多选白名单）",
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextPrimary,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        sourceCard.Children.Add(preferredHeader);
-        sourceCard.Children.Add(HintLabel("勾选后自动模式仅跟随所选播放器；全部取消则自动识别全部音乐应用："));
-
-        var preferredToggles = new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
-        var preferredSourceIds = availablePlayers
-            .Concat(settings.PreferredSources)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        void SyncPreferredTogglesFromSettings()
-        {
-            var preferredSet = new HashSet<string>(settings.PreferredSources, StringComparer.OrdinalIgnoreCase);
-            foreach (var (id, toggle) in preferredToggles)
-                toggle.IsChecked = preferredSet.Contains(id);
-            clearPreferredBtn.IsEnabled = preferredSet.Count > 0;
-            clearPreferredBtn.Opacity = preferredSet.Count > 0 ? 1.0 : 0.45;
-        }
-
-        if (preferredSourceIds.Count == 0)
-        {
-            clearPreferredBtn.IsEnabled = false;
-            clearPreferredBtn.Opacity = 0.45;
-            sourceCard.Children.Add(HintLabel("当前未检测到活跃媒体会话；播放音乐后重新打开设置即可勾选白名单。"));
-        }
-        else
-        {
-            var preferredSet = new HashSet<string>(settings.PreferredSources, StringComparer.OrdinalIgnoreCase);
-            foreach (var id in preferredSourceIds)
-            {
-                var capturedId = id;
-                var running = availablePlayers.Contains(id, StringComparer.OrdinalIgnoreCase);
-                var displayName = NowPlayingService.FormatSourceDisplayName(id);
-                var toggle = CreateToggleSwitch(preferredSet.Contains(id), val =>
-                {
-                    var next = new List<string>(settings.PreferredSources.Where(s => !string.IsNullOrWhiteSpace(s)));
-                    next.RemoveAll(s => string.Equals(s, capturedId, StringComparison.OrdinalIgnoreCase));
-                    if (val) next.Add(capturedId);
-                    settings.PreferredSources = next;
-                    clearPreferredBtn.IsEnabled = next.Count > 0;
-                    clearPreferredBtn.Opacity = next.Count > 0 ? 1.0 : 0.45;
-                    SaveAndNotify();
-                });
-                preferredToggles[id] = toggle;
-                var row = CreateSettingRow(
-                    displayName,
-                    running ? $"当前正在运行 · {id}" : $"当前未运行 · {id}",
-                    toggle);
-                row.Margin = new Thickness(0, 4, 0, 2);
-                sourceCard.Children.Add(row);
-            }
-            SyncPreferredTogglesFromSettings();
-        }
-
-        clearPreferredBtn.Click += (_, _) =>
-        {
-            if (settings.PreferredSources.Count == 0) return;
-            settings.PreferredSources = new List<string>();
-            suppressingEvents = true;
-            SyncPreferredTogglesFromSettings();
-            suppressingEvents = false;
-            SaveAndNotify();
-        };
-
-        var windowCard = AddSectionCard(pageGeneral, "窗口与外观配色");
-        var topmostToggle = CreateToggleSwitch(settings.ClassicTopmost, val =>
-        {
-            settings.ClassicTopmost = val;
-            SaveAndNotify();
-        });
-        windowCard.Children.Add(CreateSettingRow(
-            "窗口始终置顶",
-            "将歌词窗口固定在其他窗口最前方，适合小窗模式",
-            topmostToggle));
-
-        var autoHideToggle = CreateToggleSwitch(settings.AutoHidePlaybackBar, val =>
-        {
-            settings.AutoHidePlaybackBar = val;
-            SaveAndNotify();
-        });
-        windowCard.Children.Add(CreateSettingRow("自动隐藏播放栏",
-            "鼠标移出窗口或全屏静止后自动收起，移回或按 Tab 显示", autoHideToggle));
-        var delays = AppSettings.PlaybackHideDelays;
-        int DelayIndex() => Array.IndexOf(delays, settings.PlaybackHideDelaySeconds);
-        var (delayDropdown, setDelayIndex) = CreateDarkDropdown(
-            delays.Select(seconds => $"{seconds} 秒").ToArray(), DelayIndex(), idx =>
-            {
-                settings.PlaybackHideDelaySeconds = delays[idx];
-                SaveAndNotify();
-            }, compact: true);
-        delayDropdown.SetBinding(IsEnabledProperty, new Binding(nameof(autoHideToggle.IsChecked)) { Source = autoHideToggle });
-        windowCard.Children.Add(CreateSettingRow("播放栏停留时间", "普通窗口与全屏共用", delayDropdown));
-
-        var karaokeToggle = CreateToggleSwitch(settings.CharacterKaraoke, val =>
-        {
-            settings.CharacterKaraoke = val;
-            SaveAndNotify();
-        });
-        var karaokeRow = CreateSettingRow(
-            "逐字高亮（卡拉OK）",
-            "歌词包含逐字时间轴时，按演唱进度逐词点亮当前行",
-            karaokeToggle);
-        karaokeRow.Margin = new Thickness(0, 6, 0, 2);
-        windowCard.Children.Add(karaokeRow);
-
-        // 行距：英文与韩文的字形比汉字更需要行间留白，给一个档位而不是写死一套参数
-        var spacingIds = new[] { "compact", "normal", "loose" };
-        var spacingLabels = new List<string> { "紧凑", "标准", "宽松" };
-        var spacingIdx = Math.Max(0, Array.FindIndex(spacingIds,
-            id => string.Equals(id, settings.LyricsLineSpacing, StringComparison.OrdinalIgnoreCase)));
-        var (spacingDropdown, _) = CreateDarkDropdown(spacingLabels, spacingIdx, idx =>
-        {
-            settings.LyricsLineSpacing = spacingIds[Math.Clamp(idx, 0, spacingIds.Length - 1)];
-            SaveAndNotify();
-        }, compact: true);
-        var spacingRow = CreateSettingRow("歌词行距", null, spacingDropdown);
-        spacingRow.Margin = new Thickness(0, 4, 0, 6);
-        windowCard.Children.Add(spacingRow);
-
-        // 自动同步：手动滚动后隔多久自动回到"跟随当前歌词行"
-        var autoSyncIds = new[] { 0, 3, 5, 10 };
-        var autoSyncLabels = new List<string> { "关闭", "3 秒", "5 秒", "10 秒" };
-        var autoSyncIdx = Math.Max(0, Array.FindIndex(autoSyncIds, v => v == settings.AutoSyncSeconds));
-        var (autoSyncDropdown, _) = CreateDarkDropdown(autoSyncLabels, autoSyncIdx, idx =>
-        {
-            settings.AutoSyncSeconds = autoSyncIds[Math.Clamp(idx, 0, autoSyncIds.Length - 1)];
-            SaveAndNotify();
-        }, compact: true);
-        var autoSyncRow = CreateSettingRow("自动同步", null, autoSyncDropdown);
-        autoSyncRow.Margin = new Thickness(0, 6, 0, 4);
-        windowCard.Children.Add(autoSyncRow);
-
-        windowCard.Children.Add(CreateDivider());
-        windowCard.Children.Add(FieldLabel("背景配色模式："));
-
-        var presets = ClassicLyricsPalette.ThemePresets;
-        var presetLabels = presets.Select(p => p.Label).ToList();
-        int FindThemeIndex(string? mode) => Math.Max(0, presets
-            .Select((p, idx) => (p, idx))
-            .FirstOrDefault(x => string.Equals(x.p.Id, mode, StringComparison.OrdinalIgnoreCase)).idx);
-        var currentThemeIdx = FindThemeIndex(settings.ClassicBackgroundMode);
-
-        var swatchBorders = new List<(string Id, Border Frame)>();
-        Action<int>? setThemeDropdownIndex = null;
-
-        void SelectThemeByIndex(int index, bool notify)
-        {
-            var clamped = Math.Clamp(index, 0, presets.Count - 1);
-            var chosen = presets[clamped];
-            settings.ClassicBackgroundMode = chosen.Id;
-            setThemeDropdownIndex?.Invoke(clamped);
-            foreach (var (id, frame) in swatchBorders)
-            {
-                var active = string.Equals(id, chosen.Id, StringComparison.OrdinalIgnoreCase);
-                frame.BorderBrush = active ? AccentGreen : BorderSubtle;
-                frame.Background = active ? BgNavActive : BgInput;
-            }
-            if (notify) SaveAndNotify();
-        }
-
-        var (themeDropdown, updateThemeDropdown) = CreateDarkDropdown(presetLabels, currentThemeIdx, idx =>
-            SelectThemeByIndex(idx, notify: true));
-        setThemeDropdownIndex = updateThemeDropdown;
-        themeDropdown.Margin = new Thickness(0, 4, 0, 8);
-        windowCard.Children.Add(themeDropdown);
-        windowCard.Children.Add(HintLabel("动态取色会随专辑封面改变歌词背景，播放栏保持黑色。缺少封面或没有明显主色时使用深灰色。"));
-
-        var swatchWrap = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
-        for (var i = 0; i < presets.Count; i++)
-        {
-            var capturedIndex = i;
-            var preset = presets[i];
-            var chipRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-
-            var dotGrid = new Grid { Width = 14, Height = 14, Margin = new Thickness(0, 0, 6, 0) };
-            dotGrid.Children.Add(new Ellipse
-            {
-                Fill = new SolidColorBrush(preset.Background),
-                Stroke = new SolidColorBrush(preset.Subdued),
-                StrokeThickness = 1.5,
-            });
-            if (preset.IsDynamic)
-            {
-                dotGrid.Children.Add(new Ellipse
-                {
-                    Width = 6,
-                    Height = 6,
-                    Fill = AccentGreen,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                });
-            }
-            chipRow.Children.Add(dotGrid);
-
-            var shortName = preset.Label.Split('（')[0];
-            chipRow.Children.Add(new TextBlock
-            {
-                Text = shortName,
-                FontSize = 11.5,
-                Foreground = TextPrimary,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-
-            var chipBorder = new Border
-            {
-                Child = chipRow,
-                CornerRadius = new CornerRadius(13),
-                BorderThickness = new Thickness(1.2),
-                Padding = new Thickness(9, 4, 10, 4),
-                Margin = new Thickness(0, 0, 6, 6),
-                Cursor = Cursors.Hand,
-                ToolTip = preset.Label,
-            };
-            chipBorder.MouseLeftButtonUp += (_, _) => SelectThemeByIndex(capturedIndex, notify: true);
-            swatchBorders.Add((preset.Id, chipBorder));
-            swatchWrap.Children.Add(chipBorder);
-        }
-        windowCard.Children.Add(swatchWrap);
-        SelectThemeByIndex(currentThemeIdx, notify: false);
-
-        var diagnosticsCard = AddSectionCard(pageGeneral, "开发者模式");
-        var timingDiagnosticsToggle = CreateToggleSwitch(settings.TimingDiagnosticsEnabled, val =>
-        {
-            settings.TimingDiagnosticsEnabled = val;
-            SaveAndNotify();
-        });
-        diagnosticsCard.Children.Add(CreateSettingRow(
-            "导出log",
-            "开启后将歌词与歌曲播放采样写入本地日志文件，用于排查同步偏差",
-            timingDiagnosticsToggle));
-
-        // =====================================================================
-        // 分页 2：歌词搜索源
-        // =====================================================================
-        var pageSources = new StackPanel { Visibility = Visibility.Collapsed };
-        var providerCard = AddSectionCard(pageSources, "在线歌词搜索源");
-        providerCard.Children.Add(HintLabel("启用后会并行检索以下歌词库，并自动挑选时间轴最准、包含翻译的最佳版本："));
-
-        var sourceChecks = new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
-        var enabledSet = new HashSet<string>(settings.EnabledLyricsSources, StringComparer.OrdinalIgnoreCase);
-
-        void SyncEnabledSources()
-        {
-            var selected = sourceChecks
-                .Where(kv => kv.Value.IsChecked == true)
-                .Select(kv => kv.Key)
-                .ToList();
-            if (selected.Count == 0)
-            {
-                selected.Add("netease");
-                if (sourceChecks.TryGetValue("netease", out var neteaseBox))
-                {
-                    suppressingEvents = true;
-                    neteaseBox.IsChecked = true;
-                    suppressingEvents = false;
-                }
-            }
-            settings.EnabledLyricsSources = selected;
-            SaveAndNotify();
-        }
-
-        var firstSource = true;
-        foreach (var (id, title, subtitle) in SourceDefinitions)
-        {
-            if (!LyricsSourceRegistry.All.Any(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)))
-                continue;
-            if (!firstSource) providerCard.Children.Add(CreateDivider());
-            firstSource = false;
-
-            var toggle = CreateToggleSwitch(enabledSet.Contains(id), _ => SyncEnabledSources());
-            sourceChecks[id] = toggle;
-            providerCard.Children.Add(CreateSettingRow(title, subtitle, toggle));
-        }
-
-        var cacheCard = AddSectionCard(pageSources, "歌词缓存与刷新");
-        var refreshHint = HintLabel("如果某首歌的本地缓存歌词不准确，或刚开启新的歌词源，可立即重新在线匹配：");
-        cacheCard.Children.Add(refreshHint);
-        var reloadLyricsBtn = ActionPillButton("重新获取当前歌曲歌词（忽略缓存）", primary: false);
-        reloadLyricsBtn.HorizontalAlignment = HorizontalAlignment.Left;
-        reloadLyricsBtn.Click += (_, _) =>
-        {
-            reloadCurrentLyrics();
-            reloadLyricsBtn.Content = "✓ 已触发重新检索";
-        };
-        cacheCard.Children.Add(reloadLyricsBtn);
-
-        // =====================================================================
-        // 分页 3：双语与翻译
-        // =====================================================================
-        var pageTranslation = new StackPanel { Visibility = Visibility.Collapsed };
-        var transCard = AddSectionCard(pageTranslation, "双语歌词显示");
-
-        var showTransToggle = CreateToggleSwitch(settings.ClassicShowTranslation, val =>
-        {
-            settings.ClassicShowTranslation = val;
-            SaveAndNotify();
-        });
-        transCard.Children.Add(CreateSettingRow(
-            "显示双语翻译（文A）",
-            "在原歌词下方展开显示目标语言译文，与主界面「文A」按钮同步",
-            showTransToggle));
-
-        transCard.Children.Add(CreateDivider());
-
-        var onlyTargetToggle = CreateToggleSwitch(settings.ShowOnlyTargetTranslation, val =>
-        {
-            settings.ShowOnlyTargetTranslation = val;
-            SaveAndNotify();
-        });
-        transCard.Children.Add(CreateSettingRow(
-            "仅显示目标语言翻译",
-            "隐藏非当前目标语种的其他附带译文",
-            onlyTargetToggle));
-
-        transCard.Children.Add(CreateDivider());
-
-        var hideSameToggle = CreateToggleSwitch(settings.HideSameTranslation, val =>
-        {
-            settings.HideSameTranslation = val;
-            SaveAndNotify();
-        });
-        transCard.Children.Add(CreateSettingRow(
-            "译文与原文相同时自动隐藏",
-            "避免纯中文歌曲或重复行出现冗余双行",
-            hideSameToggle));
-
-        var engineCard = AddSectionCard(pageTranslation, "语言与在线翻译引擎");
-        engineCard.Children.Add(FieldLabel("目标翻译语言："));
-
-        var langLabels = TargetLanguages.Select(t => t.Label).ToList();
-        var langIdx = Math.Max(0, Array.FindIndex(TargetLanguages,
-            t => string.Equals(t.Code, settings.EffectiveTargetLanguage, StringComparison.OrdinalIgnoreCase)));
-        var (langDropdown, _) = CreateDarkDropdown(langLabels, langIdx, idx =>
-        {
-            settings.TargetLanguage = TargetLanguages[Math.Clamp(idx, 0, TargetLanguages.Length - 1)].Code;
-            SaveAndNotify();
-        });
-        langDropdown.Margin = new Thickness(0, 4, 0, 10);
-        engineCard.Children.Add(langDropdown);
-
-        engineCard.Children.Add(FieldLabel("在线机器翻译补充（当歌词源无自带翻译时使用）："));
-        var engineLabels = TranslationEngines.Select(e => e.Label).ToList();
-        var currentEngine = settings.ApiTranslationEnabled ? settings.EffectiveTranslationEngine : "none";
-        var engineIdx = Math.Max(0, Array.FindIndex(TranslationEngines,
-            e => string.Equals(e.Id, currentEngine, StringComparison.OrdinalIgnoreCase)));
-
-        var apiKeyPanel = new StackPanel { Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
-        var apiKeyLabel = HintLabel("API 密钥：");
-        var apiKeyBox = new PasswordBox
-        {
-            Height = 32,
-            Padding = new Thickness(10, 5, 10, 5),
-            Background = BgInput,
-            Foreground = TextPrimary,
-            BorderBrush = BorderSubtle,
-            BorderThickness = new Thickness(1),
-            CaretBrush = TextPrimary,
-        };
-        apiKeyPanel.Children.Add(apiKeyLabel);
-        apiKeyPanel.Children.Add(apiKeyBox);
-
-        void SaveCurrentApiKey(string engineId)
-        {
-            var key = string.IsNullOrWhiteSpace(apiKeyBox.Password) ? null : apiKeyBox.Password.Trim();
-            if (engineId == "deepl") settings.DeeplApiKey = key;
-            else if (engineId == "google") settings.GoogleApiKey = key;
-            else if (engineId == "openrouter") settings.OpenRouterApiKey = key;
-            SaveAndNotify();
-        }
-
-        var selectedEngineId = TranslationEngines[engineIdx].Id;
-        apiKeyBox.LostFocus += (_, _) => SaveCurrentApiKey(selectedEngineId);
-
-        void SyncEngineSelection(int idx, bool notify)
-        {
-            selectedEngineId = TranslationEngines[Math.Clamp(idx, 0, TranslationEngines.Length - 1)].Id;
-            if (selectedEngineId == "none")
-            {
-                settings.ApiTranslationEnabled = false;
-                settings.TranslationEngine = "none";
-                apiKeyPanel.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                settings.ApiTranslationEnabled = true;
-                settings.TranslationEngine = selectedEngineId;
-                if (selectedEngineId is "deepl" or "google" or "openrouter")
-                {
-                    apiKeyPanel.Visibility = Visibility.Visible;
-                    apiKeyLabel.Text = selectedEngineId switch
-                    {
-                        "deepl" => "DeepL API Key（输入后自动加密保存）：",
-                        "google" => "Google Cloud Translation API Key：",
-                        _ => "OpenRouter API Key：",
-                    };
-                    apiKeyBox.Password = selectedEngineId switch
-                    {
-                        "deepl" => settings.DeeplApiKey ?? "",
-                        "google" => settings.GoogleApiKey ?? "",
-                        _ => settings.OpenRouterApiKey ?? "",
-                    };
-                }
-                else
-                {
-                    apiKeyPanel.Visibility = Visibility.Collapsed;
-                }
-            }
-            if (notify) SaveAndNotify();
-        }
-
-        var (engineDropdown, _) = CreateDarkDropdown(engineLabels, engineIdx, idx =>
-            SyncEngineSelection(idx, notify: true));
-        engineDropdown.Margin = new Thickness(0, 4, 0, 0);
-        engineCard.Children.Add(engineDropdown);
-        engineCard.Children.Add(apiKeyPanel);
-        SyncEngineSelection(engineIdx, notify: false);
-
-        // =====================================================================
-        // 分页 4：当前歌曲工具
-        // =====================================================================
-        var pageTools = new StackPanel { Visibility = Visibility.Collapsed };
-
-        var statusCard = AddSectionCard(pageTools, "当前播放与匹配状态");
-        var trackStatusText = new TextBlock
-        {
-            Foreground = TextPrimary,
-            FontSize = 13,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 2, 0, 2),
-        };
-        statusCard.Children.Add(trackStatusText);
-
-        var offsetCard = AddSectionCard(pageTools, "歌词时间轴同步微调");
-        offsetCard.Children.Add(HintLabel("当歌词比人声偏快或偏慢时，可微调同步点（支持 0.2 秒精细调节）："));
-
-        var offsetValueLabel = new TextBlock
-        {
-            Foreground = AccentGreen,
-            FontSize = 13.5,
-            FontWeight = FontWeights.Bold,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 14, 0),
-        };
-        void RefreshOffsetText() =>
-            offsetValueLabel.Text = $"当前手动偏移：{getOffset():+0.0;-0.0;0.0} 秒";
-
-        var offsetRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 0, 2) };
-        offsetRow.Children.Add(offsetValueLabel);
-        var minusFastBtn = SmallToolButton("延后 0.5s");
-        minusFastBtn.Click += (_, _) => { adjustOffset(-0.5); RefreshOffsetText(); };
-        var minusBtn = SmallToolButton("延后 0.2s");
-        minusBtn.Click += (_, _) => { adjustOffset(-0.2); RefreshOffsetText(); };
-        var resetBtn = SmallToolButton("重置");
-        resetBtn.Click += (_, _) => { adjustOffset(null); RefreshOffsetText(); };
-        var plusBtn = SmallToolButton("提前 0.2s");
-        plusBtn.Click += (_, _) => { adjustOffset(0.2); RefreshOffsetText(); };
-        var plusFastBtn = SmallToolButton("提前 0.5s");
-        plusFastBtn.Click += (_, _) => { adjustOffset(0.5); RefreshOffsetText(); };
-        offsetRow.Children.Add(minusFastBtn);
-        offsetRow.Children.Add(minusBtn);
-        offsetRow.Children.Add(resetBtn);
-        offsetRow.Children.Add(plusBtn);
-        offsetRow.Children.Add(plusFastBtn);
-        offsetCard.Children.Add(offsetRow);
-
-        var actionsCard = AddSectionCard(pageTools, "歌词管理操作");
-        actionsCard.Children.Add(HintLabel("针对当前正在播放歌曲的手动干预工具："));
-        var actionsGrid = new UniformGrid { Columns = 2, Margin = new Thickness(0, 4, 0, 0) };
-
-        var searchBtn = ActionTileButton("🔍 手动搜索 / 更换歌词…", () => openSearch());
-        var editBtn = ActionTileButton("✏️ 编辑当前歌词内容…", () => openEditor());
-        var exportBtn = ActionTileButton("💾 导出为 .lrc 歌词文件…", () => exportLrc());
-        var wrongBtn = ActionTileButton("🚫 标记当前歌词有误", () =>
-        {
-            markWrong();
-            trackStatusText.Text = getTrackSummary();
-        });
-        actionsGrid.Children.Add(searchBtn);
-        actionsGrid.Children.Add(editBtn);
-        actionsGrid.Children.Add(exportBtn);
-        actionsGrid.Children.Add(wrongBtn);
-        actionsCard.Children.Add(actionsGrid);
-
-        pageHost.Children.Add(pageGeneral);
-        pageHost.Children.Add(pageSources);
-        pageHost.Children.Add(pageTranslation);
-        pageHost.Children.Add(pageTools);
-
-        // ---- 左侧导航按钮切换 ----
-        var pages = new (string Label, StackPanel Page)[]
-        {
-            ("播放与窗口", pageGeneral),
-            ("歌词搜索源", pageSources),
-            ("双语与翻译", pageTranslation),
-            ("当前歌曲", pageTools),
-        };
-        var navButtons = new List<(Border Container, Border Indicator, TextBlock Label)>();
-
-        _syncExternalUi = () =>
-        {
-            suppressingEvents = true;
-            browserToggle.IsChecked = settings.IncludeBrowsers;
-            SyncPreferredTogglesFromSettings();
-            timingDiagnosticsToggle.IsChecked = settings.TimingDiagnosticsEnabled;
-            showTransToggle.IsChecked = settings.ClassicShowTranslation;
-            topmostToggle.IsChecked = settings.ClassicTopmost;
-            autoHideToggle.IsChecked = settings.AutoHidePlaybackBar;
-            setDelayIndex(DelayIndex());
-            karaokeToggle.IsChecked = settings.CharacterKaraoke;
-            SelectThemeByIndex(FindThemeIndex(settings.ClassicBackgroundMode), notify: false);
-            trackStatusText.Text = getTrackSummary();
-            RefreshOffsetText();
-            suppressingEvents = false;
-        };
-
-        void SelectTab(int index)
-        {
-            for (var i = 0; i < pages.Length; i++)
-            {
-                var active = i == index;
-                pages[i].Page.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-                var (container, indicator, label) = navButtons[i];
-                container.Background = active ? BgNavActive : Brushes.Transparent;
-                indicator.Visibility = active ? Visibility.Visible : Visibility.Hidden;
-                label.Foreground = active ? TextPrimary : TextMuted;
-                label.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
-            }
-            pageScroll.ScrollToTop();
-            _syncExternalUi();
-        }
-
-        for (var i = 0; i < pages.Length; i++)
-        {
-            var captured = i;
-            var rowGrid = new Grid { Height = 38 };
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            var indicator = new Border
-            {
-                Width = 3,
-                Height = 18,
-                CornerRadius = new CornerRadius(1.5),
-                Background = AccentGreen,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            Grid.SetColumn(indicator, 0);
-            rowGrid.Children.Add(indicator);
-
-            var label = new TextBlock
-            {
-                Text = pages[i].Label,
-                FontSize = 13.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(10, 0, 8, 0),
-            };
-            Grid.SetColumn(label, 1);
-            rowGrid.Children.Add(label);
-
-            var navBorder = new Border
-            {
-                Child = rowGrid,
-                CornerRadius = new CornerRadius(6),
-                Margin = new Thickness(0, 0, 0, 4),
-                Background = Brushes.Transparent,
-                Cursor = Cursors.Hand,
-            };
-            navBorder.MouseEnter += (_, _) =>
-            {
-                if (pages[captured].Page.Visibility != Visibility.Visible)
-                    navBorder.Background = BgNavHover;
-            };
-            navBorder.MouseLeave += (_, _) =>
-            {
-                if (pages[captured].Page.Visibility != Visibility.Visible)
-                    navBorder.Background = Brushes.Transparent;
-            };
-            navBorder.MouseLeftButtonUp += (_, _) => SelectTab(captured);
-
-            navButtons.Add((navBorder, indicator, label));
-            navInner.Children.Add(navBorder);
-        }
-
-        SelectTab(0);
-
-        PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape)
-            {
-                Close();
-                e.Handled = true;
-            }
-        };
+        Resources[typeof(ScrollBar)] = CreateDarkScrollBarStyle();
+
+        var advanced = new StackPanel();
+        var sync = Group(advanced, "自动跟随");
+        Row(sync, "滚动后恢复同步", Choice<int>([(0, "关闭"), (3, "3 秒"), (5, "5 秒"), (10, "10 秒")],
+            () => settings.AutoSyncSeconds, value => settings.AutoSyncSeconds = value), "手动浏览歌词后，自动回到正在演唱的那一行");
+        var appearance = AppearancePage(Group(advanced, "本地字体"), onFontChanged, onPaletteChanged);
+        Row(Group(advanced, "同步诊断"), "记录同步日志",
+            Toggle(() => settings.TimingDiagnosticsEnabled, value => settings.TimingDiagnosticsEnabled = value),
+            "将播放进度和歌词时间写入本地日志，便于排查偏差");
+
+        BuildWindow(
+            ("播放与窗口", "M4 4H20Q22 4 22 6V16Q22 18 20 18H4Q2 18 2 16V6Q2 4 4 4 M12 18V21 M8 21H16", PlaybackPage(availablePlayers)),
+            ("歌词外观", "M2 6V4H15V6 M8.5 4V19 M5.5 19H11.5 M15 12H22 M15 16H22 M15 20H22", appearance),
+            ("歌词来源", "M21 5.5A9 3.5 0 1 1 3 5.5A9 3.5 0 1 1 21 5.5 M3 5.5V18.5A9 3.5 0 0 0 21 18.5V5.5 M3 12A9 3.5 0 0 0 21 12", SourcesPage(reloadCurrentLyrics)),
+            ("双语与翻译", "M8 2V5 M2 5H14 M12 5C11 11 7 15 2 18 M5 8C6 11 8 13 11 15 M12 21L17 9 22 21 M14 17H20", TranslationPage()),
+            ("当前歌曲", "M9 17V5L21 2V15 M9 17C9 21 2 22 2 18S9 13 9 17 M21 15C21 19 14 20 14 16S21 11 21 15",
+                TrackPage(getTrack, getTrackSummary, getOffset, adjustOffset, openSearch, openEditor, exportLrc, markWrong)),
+            ("高级设置", "M10 2H14L14.6 4.5 17 5.8 19.4 5.1 21.4 8.6 19.5 10.4V13.6L21.4 15.4 19.4 18.9 17 18.2 14.6 19.5 14 22H10L9.4 19.5 7 18.2 4.6 18.9 2.6 15.4 4.5 13.6V10.4L2.6 8.6 4.6 5.1 7 5.8 9.4 4.5Z M15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12", advanced));
     }
 
-    public void RefreshExternalState() => _syncExternalUi();
-
-    private void AddFontSettings(StackPanel page, AppSettings settings, Action<FontFamily> onFontChanged)
+    private void SaveAndNotify()
     {
-        var card = AddSectionCard(page, "歌词字体");
-        card.Background = Brushes.Transparent;
-        card.Children.Add(HintLabel("选择或拖入 .ttf / .otf 文件。字体仅用于歌词和译文。"));
-        var dropdownHost = new ContentControl { Margin = new Thickness(0, 0, 0, 8) };
-        card.Children.Add(dropdownHost);
-        var preview = new TextBlock
+        _save();
+        _onChanged();
+        RefreshExternalState();
+    }
+
+    public void RefreshExternalState()
+    {
+        if (_syncing) return;
+        _syncing = true;
+        try { foreach (var update in _refresh) update(); }
+        finally { _syncing = false; }
+    }
+
+    private StackPanel PlaybackPage(IReadOnlyList<string> players)
+    {
+        var page = new StackPanel();
+        var playback = Group(page, "播放来源");
+        var settings = _settings;
+        var ids = players.Concat(settings.PreferredSources).Append(settings.PlaybackSource)
+            .Where(id => !string.IsNullOrWhiteSpace(id) && !id.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        bool Running(string id) => players.Contains(id, StringComparer.OrdinalIgnoreCase);
+        var options = ids.Select(id => (id, NowPlayingService.FormatSourceDisplayName(id) + (Running(id) ? "" : "（未运行）")))
+            .Prepend(("auto", "自动识别")).ToArray();
+        Row(playback, "播放器", Choice(options, () => settings.PlaybackSource, id => settings.PlaybackSource = id));
+        Row(playback, "包含浏览器音频", Toggle(() => settings.IncludeBrowsers, v => settings.IncludeBrowsers = v),
+            "识别网页中正在播放的音乐");
+
+        var preferences = new StackPanel { Visibility = Visibility.Collapsed, Background = Brushes.Transparent };
+        var count = Label("", 15);
+        var expand = FlatButton(new StackPanel
         {
-            Text = "歌词预览 · Lyrics · 가사 · 歌詞",
-            Foreground = TextPrimary,
-            FontSize = 18,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 8),
+            Orientation = Orientation.Horizontal,
+            Children = { count, Glyph("M9 5L16 12L9 19", 18) },
+        }, () => preferences.Visibility = preferences.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible);
+        count.Margin = new Thickness(0, 0, 10, 0);
+        Row(playback, "偏好播放器", expand);
+        playback.Children.Add(preferences);
+        var clear = SmallToolButton("清空限制");
+        clear.Click += (_, _) =>
+        {
+            settings.PreferredSources.Clear();
+            SaveAndNotify();
         };
-        card.Children.Add(preview);
+        Row(preferences, "自动模式仅跟随选中的播放器", clear, ids.Count == 0 ? "请先播放音乐，再重新打开设置。" : "全部取消则不限播放器");
+        foreach (var id in ids)
+        {
+            Row(preferences, NowPlayingService.FormatSourceDisplayName(id), Toggle(
+                () => settings.PreferredSources.Contains(id, StringComparer.OrdinalIgnoreCase),
+                enabled =>
+                {
+                    settings.PreferredSources.RemoveAll(p => string.Equals(p, id, StringComparison.OrdinalIgnoreCase));
+                    if (enabled) settings.PreferredSources.Add(id);
+                }), (Running(id) ? "正在运行" : "未运行") + " · " + id);
+        }
+        _refresh.Add(() =>
+        {
+            int n = settings.PreferredSources.Count;
+            count.Text = n == 0 ? "不限" : $"{n} 个";
+            clear.IsEnabled = n != 0;
+        });
 
-        var buttons = new WrapPanel();
-        var import = SmallToolButton("导入字体…");
-        var openFolder = SmallToolButton("打开字体文件夹");
-        var refresh = SmallToolButton("刷新列表");
-        buttons.Children.Add(import);
-        buttons.Children.Add(openFolder);
-        buttons.Children.Add(refresh);
-        card.Children.Add(buttons);
+        var window = Group(page, "窗口");
+        Row(window, "始终置顶", Toggle(() => settings.ClassicTopmost, v => settings.ClassicTopmost = v));
+        Row(window, "自动隐藏播放栏", Toggle(() => settings.AutoHidePlaybackBar, v => settings.AutoHidePlaybackBar = v),
+            "移回鼠标或按 Tab 键即可显示");
+        var delay = Choice(AppSettings.PlaybackHideDelays.Select(s => (s, $"{s} 秒")).ToArray(),
+            () => settings.PlaybackHideDelaySeconds, v => settings.PlaybackHideDelaySeconds = v);
+        _refresh.Add(() => delay.IsEnabled = settings.AutoHidePlaybackBar);
+        Row(window, "播放栏停留时间", delay);
 
+        var plugin = new StackPanel { Visibility = Visibility.Collapsed };
+        AddNetEasePluginSettings(plugin);
+        var link = Link("网易云音乐插件", () => plugin.Visibility =
+            plugin.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible);
+        link.Foreground = Muted;
+        link.Margin = new Thickness(0, 6, 0, 0);
+        page.Children.Add(link);
+        page.Children.Add(plugin);
+        return page;
+    }
+
+    private StackPanel AppearancePage(StackPanel fonts, Action<FontFamily> onFontChanged, Action onPaletteChanged)
+    {
+        var page = new StackPanel();
+        var settings = _settings;
+        page.Children.Add(LyricsPreview(false));
+        AddFontSettings(page, fonts, settings, onFontChanged);
+        Row(page, "歌词行距", Choice<string>([("compact", "紧凑"), ("normal", "标准"), ("loose", "宽松")],
+            () => settings.LyricsLineSpacing, v => settings.LyricsLineSpacing = v));
+
+        var presets = ClassicLyricsPalette.ThemePresets;
+        var dynamicColor = new SolidColorBrush();
+        var palette = presets.Select(p => new Option(p.IsDynamic ? "跟随专辑封面" : p.Label.Split('（')[0],
+            p.IsDynamic ? dynamicColor : new SolidColorBrush(p.Background))).ToArray();
+        void ApplyColors()
+        {
+            _save();
+            onPaletteChanged();
+            RefreshExternalState();
+        }
+        var theme = Dropdown(palette, 0, index =>
+        {
+            settings.ClassicBackgroundMode = presets[index].Id;
+            ApplyColors();
+        });
+        Row(page, "背景颜色", theme);
+        var algorithm = Dropdown([new Option("新版（默认）"), new Option("经典版（旧算法）")],
+            settings.ClassicUseLegacyPalette ? 1 : 0, index =>
+            {
+                settings.ClassicUseLegacyPalette = index == 1;
+                ApplyColors();
+            });
+        var algorithmRow = Row(page, "取色算法", algorithm);
+        _refresh.Add(() =>
+        {
+            dynamicColor.Color = _cover().Background;
+            theme.SelectedIndex = presets.Select((p, i) => (p, i)).FirstOrDefault(x =>
+                x.p.Id.Equals(settings.ClassicBackgroundMode, StringComparison.OrdinalIgnoreCase)).i;
+            algorithm.SelectedIndex = settings.ClassicUseLegacyPalette ? 1 : 0;
+            algorithmRow.Visibility = presets[theme.SelectedIndex].IsDynamic ? Visibility.Visible : Visibility.Collapsed;
+        });
+        Row(page, "逐字高亮", Toggle(() => settings.CharacterKaraoke, v => settings.CharacterKaraoke = v));
+        AddTranslationSwitch(page);
+        return page;
+    }
+
+    private void AddTranslationSwitch(StackPanel page) =>
+        Row(page, "显示译文", Toggle(() => _settings.ClassicShowTranslation, v => _settings.ClassicShowTranslation = v));
+
+    private Border LyricsPreview(bool bilingual)
+    {
+        var previous = Label("沿着海岸慢慢走", 21, FontWeights.SemiBold);
+        var current = Label("风把夜色吹向街口", 29, FontWeights.Bold);
+        var next = Label("末班车还在等候", 21, FontWeights.SemiBold);
+        var translation = Label("", 17);
+        var preview = new StackPanel { Children = { previous, current, translation, next } };
+        var background = new SolidColorBrush();
+        var faded = new SolidColorBrush();
+        previous.Foreground = next.Foreground = faded;
+        var panel = new Border
+        {
+            Background = background, CornerRadius = new CornerRadius(6), Height = bilingual ? 124 : 166,
+            Margin = new Thickness(0, 0, 0, bilingual ? 16 : 8), Padding = new Thickness(28, 10, 28, 10),
+            Child = new Viewbox { Child = preview, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left },
+        };
+        _refresh.Add(() =>
+        {
+            var art = _cover();
+            var palette = ClassicLyricsPalette.Resolve(_settings.ClassicBackgroundMode, (art.Background, art.Subdued));
+            background.Color = palette.Background;
+            faded.Color = palette.Subdued;
+            var gap = _settings.LyricsLineSpacing switch { "compact" => 2, "loose" => 14, _ => 8 };
+            previous.Margin = new Thickness(0, 0, 0, gap);
+            next.Margin = new Thickness(0, gap, 0, 0);
+            previous.Visibility = next.Visibility = bilingual ? Visibility.Collapsed : Visibility.Visible;
+            var target = _settings.EffectiveTargetLanguage;
+            var english = target == "EN" || target.StartsWith("EN-", StringComparison.Ordinal);
+            const string en = "Wind carries dusk to the corner";
+            const string zh = "风把夜色吹向街口";
+            current.Text = bilingual && !english ? en : zh;
+            translation.Text = !bilingual || english ? en : target switch
+            {
+                "ZH-HANT" => "風把夜色吹向街口", "JA" => "風が夕暮れを街角へ運ぶ",
+                "KO" => "바람이 저녁을 길모퉁이로 데려가", _ => zh,
+            };
+            translation.Visibility = _settings.ClassicShowTranslation ? Visibility.Visible : Visibility.Collapsed;
+            System.Windows.Documents.TextElement.SetFontFamily(preview, _lyricsFont);
+        });
+        return panel;
+    }
+
+    private StackPanel SourcesPage(Action reload)
+    {
+        var page = new StackPanel();
+        var settings = _settings;
+        var intro = HintLabel("同时搜索已开启的歌词库，优先匹配时间轴准确、有译文的版本。");
+        intro.Margin = new Thickness(0, 0, 0, 14);
+        page.Children.Add(intro);
+        foreach (var (id, title, subtitle) in SourceDefinitions)
+        {
+            if (!LyricsSourceRegistry.All.Any(s => s.Id.Equals(id, StringComparison.OrdinalIgnoreCase))) continue;
+            Row(page, title, Toggle(() => settings.EnabledLyricsSources.Contains(id, StringComparer.OrdinalIgnoreCase), enabled =>
+            {
+                var selected = new HashSet<string>(settings.EnabledLyricsSources, StringComparer.OrdinalIgnoreCase);
+                if (enabled) selected.Add(id);
+                else selected.Remove(id);
+                settings.EnabledLyricsSources = SourceDefinitions.Select(s => s.Id).Where(selected.Contains).ToList();
+                if (settings.EnabledLyricsSources.Count == 0) settings.EnabledLyricsSources.Add("netease");
+            }), subtitle);
+        }
+        var refresh = SmallToolButton("重新获取");
+        var restore = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        restore.Tick += (_, _) =>
+        {
+            restore.Stop();
+            refresh.Content = "重新获取";
+        };
+        Closed += (_, _) => restore.Stop();
+        refresh.Click += (_, _) =>
+        {
+            reload();
+            refresh.Content = "已请求刷新";
+            restore.Stop();
+            restore.Start();
+        };
+        Row(Group(page, "歌词缓存"), "重新匹配当前歌曲", refresh, "跳过本地缓存，从已开启的歌词库重新搜索");
+        return page;
+    }
+
+    private StackPanel TranslationPage()
+    {
+        var settings = _settings;
+        var page = new StackPanel();
+        page.Children.Add(LyricsPreview(true));
+        AddTranslationSwitch(page);
+        var language = settings.EffectiveTargetLanguage;
+        var languages = TargetLanguages.Any(item => item.Id == language)
+            ? TargetLanguages
+            : TargetLanguages.Append((language, language)).ToArray();
+        Row(page, "目标语言", Choice(languages, () => settings.EffectiveTargetLanguage, v => settings.TargetLanguage = v));
+        Row(page, "只显示目标语言的译文", Toggle(() => settings.ShowOnlyTargetTranslation, v => settings.ShowOnlyTargetTranslation = v));
+        Row(page, "隐藏与原文相同的译文", Toggle(() => settings.HideSameTranslation, v => settings.HideSameTranslation = v));
+
+        var online = Group(page, "在线翻译");
+        var keyBox = new PasswordBox
+        {
+            MinHeight = 34, Padding = new Thickness(9, 5, 9, 5), Background = BgInput,
+            Foreground = Brushes.White, CaretBrush = Brushes.White, BorderBrush = Divider,
+        };
+        AutomationProperties.SetName(keyBox, "API 密钥");
+        var keyLabel = HintLabel("API 密钥");
+        keyLabel.Margin = new Thickness(0, 6, 0, 6);
+        var keyPanel = new StackPanel { Children = { keyLabel, keyBox } };
+        string Engine() => settings.ApiTranslationEnabled ? settings.EffectiveTranslationEngine : "none";
+        string? loadedEngine = null;
+        bool dirty = false;
+        void CommitKey()
+        {
+            if (!dirty) return;
+            dirty = false;
+            var key = string.IsNullOrWhiteSpace(keyBox.Password) ? null : keyBox.Password.Trim();
+            switch (loadedEngine)
+            {
+                case "deepl": settings.DeeplApiKey = key; break;
+                case "google": settings.GoogleApiKey = key; break;
+                case "openrouter": settings.OpenRouterApiKey = key; break;
+                default: return;
+            }
+            SaveAndNotify();
+        }
+        keyBox.PasswordChanged += (_, _) => { if (!_syncing) dirty = true; };
+        keyBox.LostKeyboardFocus += (_, _) => CommitKey();
+        Closing += (_, _) => CommitKey();
+        var engine = Choice(TranslationEngines, Engine, id =>
+        {
+            CommitKey();
+            settings.ApiTranslationEnabled = id != "none";
+            settings.TranslationEngine = id;
+        });
+        Row(online, "翻译服务", engine, "歌词源缺少译文时使用");
+        online.Children.Add(keyPanel);
+        _refresh.Add(() =>
+        {
+            var id = Engine();
+            if (loadedEngine == id) return;
+            loadedEngine = id;
+            keyPanel.Visibility = id is "deepl" or "google" or "openrouter" ? Visibility.Visible : Visibility.Collapsed;
+            keyLabel.Text = $"{TranslationEngines.FirstOrDefault(e => e.Id == id).Label} 密钥";
+            keyBox.Password = id switch
+            {
+                "deepl" => settings.DeeplApiKey ?? "", "google" => settings.GoogleApiKey ?? "",
+                "openrouter" => settings.OpenRouterApiKey ?? "", _ => "",
+            };
+        });
+        return page;
+    }
+
+    private StackPanel TrackPage(Func<TrackInfo?> getTrack, Func<string> summary, Func<double> getOffset,
+        Action<double?> adjust, Action search, Action edit, Action export, Action wrong)
+    {
+        var page = new StackPanel();
+        var header = new DockPanel();
+        var cover = new Image { Stretch = Stretch.UniformToFill };
+        RenderOptions.SetBitmapScalingMode(cover, BitmapScalingMode.HighQuality);
+        var placeholder = Label("♫", 36);
+        placeholder.HorizontalAlignment = HorizontalAlignment.Center;
+        placeholder.Foreground = Muted;
+        header.Children.Add(new Grid
+        {
+            Width = 100, Height = 100, Background = BgInput, ClipToBounds = true, Margin = new Thickness(0, 0, 20, 0),
+            Children = { placeholder, cover },
+        });
+        var change = SmallToolButton("更换歌词");
+        change.Click += (_, _) => search();
+        DockPanel.SetDock(change, Dock.Right);
+        header.Children.Add(change);
+        var title = Label("", 25, FontWeights.Bold);
+        var artist = Label("", 15);
+        artist.Foreground = Muted;
+        artist.Margin = new Thickness(0, 3, 0, 4);
+        title.TextTrimming = artist.TextTrimming = TextTrimming.CharacterEllipsis;
         var status = HintLabel("");
-        status.Visibility = Visibility.Collapsed;
-        card.Children.Add(status);
+        status.MaxHeight = 42;
+        status.TextTrimming = TextTrimming.CharacterEllipsis;
+        header.Children.Add(new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0),
+            Children = { title, artist, status },
+        });
+        page.Children.Add(header);
 
+        var offset = Label("", 17, FontWeights.SemiBold);
+        var reset = FlatButton("重置", () => { adjust(null); RefreshExternalState(); });
+        reset.Foreground = Muted;
+        reset.Margin = new Thickness(15, 0, 0, 0);
+        var sync = new DockPanel { Margin = new Thickness(0, 22, 0, 8) };
+        DockPanel.SetDock(reset, Dock.Right);
+        DockPanel.SetDock(offset, Dock.Right);
+        sync.Children.Add(reset);
+        sync.Children.Add(offset);
+        sync.Children.Add(Label("歌词同步（全局）", 18, FontWeights.Bold));
+        page.Children.Add(sync);
+        var steps = new UniformGrid { Rows = 1, Columns = 4, Margin = new Thickness(-3, 0, -3, 0) };
+        foreach (double delta in new[] { -.5, -.2, .2, .5 })
+        {
+            var button = new Button
+            {
+                Style = (Style)FindResource("StepButton"),
+                Content = (delta < 0 ? "延后 " : "提前 ") + $"{Math.Abs(delta):0.0} 秒",
+            };
+            button.Click += (_, _) => { adjust(delta); RefreshExternalState(); };
+            steps.Children.Add(button);
+        }
+        page.Children.Add(steps);
+        var tools = Group(page, "歌词管理");
+        void AddTool(string text, Action action, bool warning = false)
+        {
+            var button = Link(text, action);
+            button.Height = 50;
+            if (warning) button.Foreground = FrozenBrush(254, 170, 166);
+            tools.Children.Add(new Border
+            {
+                BorderThickness = new Thickness(0, tools.Children.Count > 1 ? 1 : 0, 0, 0),
+                BorderBrush = Divider, Child = button,
+            });
+        }
+        AddTool("编辑歌词", edit);
+        AddTool("导出为 LRC 文件", export);
+        AddTool("标记歌词有误", () => { wrong(); RefreshExternalState(); }, warning: true);
+
+        _refresh.Add(() =>
+        {
+            var track = getTrack();
+            title.Text = track?.Title ?? "等待播放";
+            title.ToolTip = title.Text;
+            artist.Text = track?.Artist ?? "";
+            if (track?.Duration is { } duration)
+                artist.Text += (artist.Text.Length > 0 ? " · " : "") + $"{(int)duration.TotalMinutes}:{duration.Seconds:00}";
+            artist.Visibility = artist.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            artist.ToolTip = artist.Text;
+            status.Text = summary();
+            status.ToolTip = status.Text;
+            cover.Source = _cover().Image;
+            placeholder.Visibility = cover.Source == null ? Visibility.Visible : Visibility.Collapsed;
+            offset.Text = $"{getOffset():+0.0;-0.0;0.0} 秒";
+        });
+        return page;
+    }
+
+    private void AddFontSettings(StackPanel page, StackPanel card, AppSettings settings, Action<FontFamily> onFontChanged)
+    {
+        var dropdownHost = new ContentControl { VerticalAlignment = VerticalAlignment.Center };
+        Row(page, "歌词字体", dropdownHost);
+        var import = SmallToolButton("选择文件");
+        var openFolder = SmallToolButton("打开文件夹");
+        var status = HintLabel("");
+        var pageStatus = HintLabel("");
+        var refresh = FlatButton("刷新列表", RefreshChoices);
+        refresh.Foreground = Muted;
+        refresh.Margin = new Thickness(0, 0, 12, 0);
+        Row(card, "导入歌词字体", import, "选择或拖入 .ttf 或 .otf 文件");
+        Row(card, "已导入的字体", new WrapPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center, Children = { refresh, openFolder },
+        });
+        card.Background = Brushes.Transparent;
+        page.Children.Add(pageStatus);
+        card.Children.Add(status);
         void ShowStatus(string message)
         {
-            status.Text = message;
-            status.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            status.Text = pageStatus.Text = message;
+            status.Visibility = pageStatus.Visibility = message.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        void ApplyFont(FontFamily font)
+        {
+            _lyricsFont = font;
+            onFontChanged(font);
+            RefreshExternalState();
         }
 
         void RefreshChoices()
@@ -934,22 +499,19 @@ internal sealed class ClassicSettingsWindow : Window
             if (index < 0)
             {
                 settings.ClassicLyricsFont = null;
-                settings.Save();
+                _save();
             }
-            var selected = choices[Math.Max(0, index)];
-            var (dropdown, _) = CreateDarkDropdown(choices.Select(choice => choice.Label).ToArray(), Math.Max(0, index), i =>
+            var dropdown = Dropdown(choices.Select(c => new Option(c.Label)).ToArray(), index, i =>
             {
-                var choice = choices[i];
-                settings.ClassicLyricsFont = choice.Id;
-                settings.Save();
-                preview.FontFamily = choice.Font;
-                onFontChanged(choice.Font);
+                settings.ClassicLyricsFont = choices[i].Id;
+                _save();
+                ApplyFont(choices[i].Font);
                 ShowStatus("");
             });
+            AutomationProperties.SetName(dropdown, "歌词字体");
             dropdownHost.Content = dropdown;
-            preview.FontFamily = selected.Font;
-            onFontChanged(selected.Font);
-            ShowStatus(index < 0 ? "找不到已选字体，当前使用 Windows 默认字体。" : "");
+            ApplyFont(choices[Math.Max(0, index)].Font);
+            ShowStatus(index < 0 ? "找不到已选字体，已改用默认字体。" : "");
         }
 
         void ImportFont(string file)
@@ -963,7 +525,7 @@ internal sealed class ClassicSettingsWindow : Window
                     return;
                 }
                 settings.ClassicLyricsFont = choice.Id;
-                settings.Save();
+                _save();
                 RefreshChoices();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -993,34 +555,30 @@ internal sealed class ClassicSettingsWindow : Window
                 ShowStatus($"无法打开字体文件夹：{error.Message}");
             }
         };
-        refresh.Click += (_, _) => RefreshChoices();
-        card.AllowDrop = true;
-        card.PreviewDragOver += (_, e) =>
+        void OnDragOver(object sender, DragEventArgs e)
         {
             e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
-        };
-        card.PreviewDrop += (_, e) =>
+        }
+        void OnDrop(object sender, DragEventArgs e)
         {
             e.Handled = true;
             if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } paths)
                 ImportFont(paths[0]);
             else
                 ShowStatus("请每次拖入一个字体文件。");
-        };
+        }
+        foreach (var target in new[] { page, card })
+        {
+            target.AllowDrop = true;
+            target.PreviewDragOver += OnDragOver;
+            target.PreviewDrop += OnDrop;
+        }
         RefreshChoices();
     }
 
     private void AddNetEasePluginSettings(StackPanel host)
     {
-        host.Children.Add(new TextBlock
-        {
-            Text = "网易云音乐插件",
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextPrimary,
-            Margin = new Thickness(0, 2, 0, 4),
-        });
         var hint = HintLabel("找不到网易云音乐时，先退出网易云并安装 BetterNCM，再用 Lyrx 安装 InfLink-rs。已有旧版 InfLink 时，请先停用。");
         hint.TextWrapping = TextWrapping.Wrap;
         host.Children.Add(hint);
@@ -1028,6 +586,7 @@ internal sealed class ClassicSettingsWindow : Window
         var actions = new WrapPanel { Margin = new Thickness(0, 5, 0, 0) };
         var openInstaller = SmallToolButton("下载 BetterNCM 安装器");
         var install = SmallToolButton("安装 InfLink-rs…");
+        openInstaller.Margin = new Thickness(0, 4, 8, 4);
         actions.Children.Add(openInstaller);
         actions.Children.Add(install);
         host.Children.Add(actions);
@@ -1066,425 +625,6 @@ internal sealed class ClassicSettingsWindow : Window
                 MessageBox.Show(this, url, "BetterNCM 下载页", MessageBoxButton.OK, MessageBoxImage.Information);
             }
         };
-    }
-
-    private static StackPanel AddSectionCard(StackPanel host, string title)
-    {
-        var panel = new StackPanel();
-        panel.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 13.5,
-            FontWeight = FontWeights.Bold,
-            Foreground = TextPrimary,
-            Margin = new Thickness(0, 0, 0, 8),
-        });
-        host.Children.Add(new Border
-        {
-            Background = BgCard,
-            BorderBrush = BorderSubtle,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(14, 12, 14, 12),
-            Margin = new Thickness(0, 0, 0, 10),
-            Child = panel,
-        });
-        return panel;
-    }
-
-    private static Border CreateDivider() => new()
-    {
-        Height = 1,
-        Background = BorderSubtle,
-        Margin = new Thickness(0, 8, 0, 8),
-    };
-
-    private static DockPanel CreateSettingRow(string title, string? subtitle, UIElement control)
-    {
-        var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-        DockPanel.SetDock(control, Dock.Right);
-        row.Children.Add(control);
-
-        var textStack = new StackPanel
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 14, 0),
-        };
-        textStack.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextPrimary,
-            TextWrapping = TextWrapping.Wrap,
-        });
-        if (!string.IsNullOrWhiteSpace(subtitle))
-        {
-            textStack.Children.Add(new TextBlock
-            {
-                Text = subtitle,
-                FontSize = 11.5,
-                Foreground = TextMuted,
-                Margin = new Thickness(0, 2, 0, 0),
-                TextWrapping = TextWrapping.Wrap,
-            });
-        }
-        row.Children.Add(textStack);
-        return row;
-    }
-
-    private static CheckBox CreateToggleSwitch(bool isChecked, Action<bool> onChanged)
-    {
-        var track = new FrameworkElementFactory(typeof(Border), "Track");
-        track.SetValue(Border.WidthProperty, 40d);
-        track.SetValue(Border.HeightProperty, 22d);
-        track.SetValue(Border.CornerRadiusProperty, new CornerRadius(11));
-        track.SetValue(Border.BackgroundProperty, SwitchOff);
-
-        var thumb = new FrameworkElementFactory(typeof(Ellipse), "Thumb");
-        thumb.SetValue(FrameworkElement.WidthProperty, 16d);
-        thumb.SetValue(FrameworkElement.HeightProperty, 16d);
-        thumb.SetValue(Shape.FillProperty, Brushes.White);
-        thumb.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Left);
-        thumb.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        thumb.SetValue(FrameworkElement.MarginProperty, new Thickness(3, 0, 0, 0));
-        track.AppendChild(thumb);
-
-        var template = new ControlTemplate(typeof(CheckBox)) { VisualTree = track };
-        var checkedTrigger = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
-        checkedTrigger.Setters.Add(new Setter(Border.BackgroundProperty, AccentGreen, "Track"));
-        checkedTrigger.Setters.Add(new Setter(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right, "Thumb"));
-        checkedTrigger.Setters.Add(new Setter(FrameworkElement.MarginProperty, new Thickness(0, 0, 3, 0), "Thumb"));
-        template.Triggers.Add(checkedTrigger);
-
-        var box = new CheckBox
-        {
-            IsChecked = isChecked,
-            VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.Hand,
-            FocusVisualStyle = null,
-            Template = template,
-        };
-        box.Checked += (_, _) => onChanged(true);
-        box.Unchecked += (_, _) => onChanged(false);
-        return box;
-    }
-
-    private static (FrameworkElement Control, Action<int> SetSelectedIndex) CreateDarkDropdown(
-        IReadOnlyList<string> items,
-        int selectedIndex,
-        Action<int> onSelected,
-        bool compact = false)
-    {
-        var currentIndex = Math.Clamp(selectedIndex, 0, Math.Max(0, items.Count - 1));
-
-        var selectedText = new TextBlock
-        {
-            Text = items.Count > 0 ? items[currentIndex] : "",
-            Foreground = TextPrimary,
-            FontSize = compact ? 12 : 12.5,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-
-        var chevronRotate = new RotateTransform(0);
-        var chevron = new Path
-        {
-            Data = Geometry.Parse("M 0,0 L 5,5 L 10,0"),
-            Stroke = TextMuted,
-            StrokeThickness = 1.6,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(compact ? 6 : 8, 0, 0, 0),
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = chevronRotate,
-        };
-
-        var boxContent = new DockPanel();
-        DockPanel.SetDock(chevron, Dock.Right);
-        boxContent.Children.Add(chevron);
-        boxContent.Children.Add(selectedText);
-
-        var boxBorder = new Border
-        {
-            Background = BgInput,
-            BorderBrush = BorderSubtle,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = compact ? new Thickness(9, 4, 9, 4) : new Thickness(11, 7, 11, 7),
-            Cursor = Cursors.Hand,
-            Child = boxContent,
-        };
-
-        var popupStack = new StackPanel();
-        var popupBorder = new Border
-        {
-            Background = BgPopup,
-            BorderBrush = BorderPopup,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(4),
-            Child = new ScrollViewer
-            {
-                Content = popupStack,
-                MaxHeight = 240,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Resources = { [typeof(ScrollBar)] = CreateDarkScrollBarStyle() },
-            },
-        };
-        System.Windows.Documents.TextElement.SetFontFamily(popupBorder, ClassicLyricsFonts.Body);
-
-        var popup = new Popup
-        {
-            PlacementTarget = boxBorder,
-            Placement = PlacementMode.Bottom,
-            VerticalOffset = 4,
-            StaysOpen = false,
-            AllowsTransparency = true,
-            PopupAnimation = PopupAnimation.Fade,
-            Child = popupBorder,
-        };
-
-        var itemVisuals = new List<(Border Row, TextBlock Text, TextBlock Check)>();
-
-        void UpdateSelectionVisuals(int idx)
-        {
-            currentIndex = Math.Clamp(idx, 0, Math.Max(0, items.Count - 1));
-            selectedText.Text = items.Count > 0 ? items[currentIndex] : "";
-            for (var i = 0; i < itemVisuals.Count; i++)
-            {
-                var active = i == currentIndex;
-                itemVisuals[i].Text.Foreground = active ? AccentGreen : TextPrimary;
-                itemVisuals[i].Text.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
-                itemVisuals[i].Check.Visibility = active ? Visibility.Visible : Visibility.Hidden;
-            }
-        }
-
-        for (var i = 0; i < items.Count; i++)
-        {
-            var captured = i;
-            var itemRow = new DockPanel();
-            var checkMark = new TextBlock
-            {
-                Text = "✓",
-                Foreground = AccentGreen,
-                FontWeight = FontWeights.Bold,
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 2, 0),
-            };
-            DockPanel.SetDock(checkMark, Dock.Right);
-            itemRow.Children.Add(checkMark);
-
-            var itemLabel = new TextBlock
-            {
-                Text = items[i],
-                FontSize = 12.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            itemRow.Children.Add(itemLabel);
-
-            var itemBorder = new Border
-            {
-                Child = itemRow,
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(8, 6, 8, 6),
-                Background = Brushes.Transparent,
-                Cursor = Cursors.Hand,
-            };
-            itemBorder.MouseEnter += (_, _) => itemBorder.Background = BgInputHover;
-            itemBorder.MouseLeave += (_, _) => itemBorder.Background = Brushes.Transparent;
-            itemBorder.MouseLeftButtonUp += (_, e) =>
-            {
-                e.Handled = true;
-                popup.IsOpen = false;
-                if (currentIndex != captured)
-                {
-                    UpdateSelectionVisuals(captured);
-                    onSelected(captured);
-                }
-            };
-
-            itemVisuals.Add((itemBorder, itemLabel, checkMark));
-            popupStack.Children.Add(itemBorder);
-        }
-
-        UpdateSelectionVisuals(currentIndex);
-
-        boxBorder.MouseEnter += (_, _) =>
-        {
-            if (!popup.IsOpen) boxBorder.Background = BgInputHover;
-        };
-        // 展开时将 boxBorder 设为不可命中（IsHitTestVisible = false），
-        // 这样再次点击 boxBorder 时，Popup(StaysOpen=false) 会在 MouseDown 关闭弹窗，
-        // 而 boxBorder 不会收到同一次点击的 MouseDown / MouseUp；
-        // 等到 Background 优先级（本轮输入消息全部处理完）再恢复可命中，即可做到点一下展开、点一下收回。
-        void AnimateChevron(double toAngle)
-        {
-            var anim = new System.Windows.Media.Animation.DoubleAnimation(
-                toAngle, TimeSpan.FromMilliseconds(180))
-            {
-                EasingFunction = new System.Windows.Media.Animation.CubicEase
-                {
-                    EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut
-                },
-            };
-            chevronRotate.BeginAnimation(RotateTransform.AngleProperty, anim);
-        }
-
-        var pressedOnBox = false;
-        boxBorder.MouseLeftButtonDown += (_, e) =>
-        {
-            e.Handled = true;
-            pressedOnBox = !popup.IsOpen;
-        };
-        boxBorder.MouseLeave += (_, _) =>
-        {
-            pressedOnBox = false;
-            if (!popup.IsOpen) boxBorder.Background = BgInput;
-        };
-        boxBorder.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            var shouldOpen = pressedOnBox;
-            pressedOnBox = false;
-            if (popup.IsOpen)
-            {
-                popup.IsOpen = false;
-                return;
-            }
-            if (!shouldOpen) return;
-            popupBorder.Width = Math.Max(compact ? 140 : 180, boxBorder.ActualWidth);
-            popup.IsOpen = true;
-        };
-        popup.Opened += (_, _) =>
-        {
-            boxBorder.IsHitTestVisible = false;
-            boxBorder.BorderBrush = AccentGreen;
-            AnimateChevron(180);
-        };
-        popup.Closed += (_, _) =>
-        {
-            pressedOnBox = false;
-            boxBorder.BorderBrush = BorderSubtle;
-            boxBorder.Background = boxBorder.IsMouseOver ? BgInputHover : BgInput;
-            AnimateChevron(0);
-            boxBorder.Dispatcher.BeginInvoke(
-                System.Windows.Threading.DispatcherPriority.Background,
-                () => boxBorder.IsHitTestVisible = true);
-        };
-
-        return (boxBorder, UpdateSelectionVisuals);
-    }
-
-    private static TextBlock HintLabel(string text) => new()
-    {
-        Text = text,
-        FontSize = 11.5,
-        Foreground = TextMuted,
-        Margin = new Thickness(0, 0, 0, 6),
-        TextWrapping = TextWrapping.Wrap,
-    };
-
-    private static TextBlock FieldLabel(string text) => new()
-    {
-        Text = text,
-        FontSize = 12,
-        Foreground = TextMuted,
-        Margin = new Thickness(0, 2, 0, 2),
-    };
-
-    private static Button SmallToolButton(string label)
-    {
-        var btn = new Button
-        {
-            Content = label,
-            Height = 28,
-            Padding = new Thickness(11, 0, 11, 0),
-            Margin = new Thickness(0, 0, 6, 4),
-            Background = BgInput,
-            Foreground = TextPrimary,
-            FontSize = 12,
-            Cursor = Cursors.Hand,
-            FocusVisualStyle = null,
-            Template = PillButtonTemplate(cornerRadius: 6, hoverBg: BgInputHover),
-        };
-        return btn;
-    }
-
-    private static Button ActionTileButton(string label, Action onClick)
-    {
-        var btn = new Button
-        {
-            Content = label,
-            Height = 36,
-            Padding = new Thickness(12, 0, 12, 0),
-            Margin = new Thickness(0, 0, 8, 8),
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Background = BgInput,
-            Foreground = TextPrimary,
-            FontSize = 12.5,
-            Cursor = Cursors.Hand,
-            FocusVisualStyle = null,
-            Template = PillButtonTemplate(cornerRadius: 6, hoverBg: BgInputHover),
-        };
-        btn.Click += (_, _) => onClick();
-        return btn;
-    }
-
-    private static Button ActionPillButton(string label, bool primary)
-    {
-        var btn = new Button
-        {
-            Content = label,
-            Height = 32,
-            Padding = new Thickness(16, 0, 16, 0),
-            Background = primary ? AccentGreen : BgInput,
-            Foreground = primary ? Brushes.Black : TextPrimary,
-            FontWeight = primary ? FontWeights.Bold : FontWeights.Normal,
-            FontSize = 12.5,
-            Cursor = Cursors.Hand,
-            FocusVisualStyle = null,
-            Template = PillButtonTemplate(cornerRadius: 16, hoverBg: primary ? null : BgInputHover),
-        };
-        return btn;
-    }
-
-    private static ControlTemplate PillButtonTemplate(double cornerRadius, Brush? hoverBg)
-    {
-        var border = new FrameworkElementFactory(typeof(Border), "Border");
-        border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(BackgroundProperty));
-        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(cornerRadius));
-        border.SetValue(Border.PaddingProperty, new TemplateBindingExtension(PaddingProperty));
-        border.SetValue(Border.BorderBrushProperty, BorderSubtle);
-        border.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        var content = new FrameworkElementFactory(typeof(ContentPresenter));
-        content.SetValue(HorizontalAlignmentProperty, new TemplateBindingExtension(HorizontalContentAlignmentProperty));
-        content.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-        border.AppendChild(content);
-        var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
-        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
-        if (hoverBg is not null)
-            hover.Setters.Add(new Setter(Border.BackgroundProperty, hoverBg, "Border"));
-        else
-            hover.Setters.Add(new Setter(OpacityProperty, 0.88));
-        template.Triggers.Add(hover);
-        return template;
-    }
-
-    private static ControlTemplate FlatIconButtonTemplate()
-    {
-        var border = new FrameworkElementFactory(typeof(Border));
-        border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-        var content = new FrameworkElementFactory(typeof(ContentPresenter));
-        content.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        content.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
-        border.AppendChild(content);
-        var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
-        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(ForegroundProperty, Brushes.White));
-        template.Triggers.Add(hover);
-        return template;
     }
 
     internal static Style CreateDarkScrollBarStyle() =>

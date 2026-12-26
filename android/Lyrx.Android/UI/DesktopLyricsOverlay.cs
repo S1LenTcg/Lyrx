@@ -34,6 +34,9 @@ internal sealed class DesktopLyricsOverlay
     private DateTimeOffset? _lineStart;
     private double _elapsed;
     private SmartStage _stage;
+    private SmartPlacement _placement;
+    private readonly SmartPlacementStability _stability = new();
+    private readonly Java.Lang.Runnable _recheck;
     private readonly PopupWindow _menu;
     private readonly WindowManagerLayoutParams _layout;
     private readonly Action<Exception> _onError;
@@ -56,16 +59,17 @@ internal sealed class DesktopLyricsOverlay
     private AnchorMotion _motion;
     private float _motionAlpha;
     private bool _traceMotion;
-    private (bool AutoAnchor, bool Capsule, string FontSize)? _lastAppearance;
+    private (bool AutoAnchor, bool Capsule, int FontSize, int Weight)? _lastAppearance;
     private string? _renderedOriginal;
     private Action? _pendingFrame;
     private readonly Java.Lang.Runnable _finishLineFade;
 
     public DesktopLyricsOverlay(Context service, AndroidAppSettings settings,
-        Action onLock, Action onClose, Action<Exception> onError)
+        Action onLock, Action onClose, Action<Exception> onError, Action confirmPlacement)
     {
         _context = CreateOverlayContext(service);
         _settings = settings;
+        _recheck = new Java.Lang.Runnable(confirmPlacement);
         _onError = onError;
         _windows = _context.GetSystemService(Context.WindowService)!.JavaCast<IWindowManager>();
         _touchSlop = ViewConfiguration.Get(_context)?.ScaledTouchSlop ?? Dp(6);
@@ -104,10 +108,10 @@ internal sealed class DesktopLyricsOverlay
         _translation = CreateLine(13, Color.Rgb(248, 248, 252));
         UiHelpers.SetFontWeight(_translation, UiHelpers.FontWeightRegular);
         _translation.SetPadding(0, Dp(3), 0, 0);
-        _panel.AddView(_translation);
         _smartOriginal = new StatusBarLyricsView(_context) { Visibility = ViewStates.Gone };
         _smartTranslation = new StatusBarLyricsView(_context) { Visibility = ViewStates.Gone };
         _panel.AddView(_smartOriginal, ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent);
+        _panel.AddView(_translation);
         _panel.AddView(_smartTranslation, ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent);
 
         var menuCard = new LinearLayout(_context) { Orientation = Orientation.Vertical };
@@ -148,9 +152,9 @@ internal sealed class DesktopLyricsOverlay
     {
         if (!double.IsFinite(seconds)) return;
         _elapsed = seconds;
-        if (!_attached || !_autoAnchored || _pendingFrame != null) return;
+        if (!_attached || _pendingFrame != null || (!_autoAnchored && !_settings.FreeStyle.Karaoke)) return;
         _smartOriginal.UpdateProgress(seconds);
-        if (_stage == SmartStage.Bilingual) _smartTranslation.UpdateProgress(seconds);
+        if (_autoAnchored && _stage == SmartStage.Bilingual) _smartTranslation.UpdateProgress(seconds);
     }
 
     public void Render(PlaybackViewState state, string original, string? translation, DesktopLyricsPage? page)
@@ -164,7 +168,7 @@ internal sealed class DesktopLyricsOverlay
         void Draw()
         {
             if (!autoAnchor)
-                Show(original, translation);
+                Show(state, original, translation);
             else if (!TryShowAnchored(state, translation, page))
                 Hide();
             if (_attached) _renderedOriginal = original;
@@ -223,10 +227,12 @@ internal sealed class DesktopLyricsOverlay
     private void ApplyAppearance(bool autoAnchor)
     {
         var style = _settings.DesktopStyle;
-        var appearance = (autoAnchor, style.Capsule, style.TextSize);
+        _host.Alpha = style.Opacity / 100f;
+        var appearance = (autoAnchor, style.Capsule, style.FontSp, style.Weight);
         if (_lastAppearance == appearance) return;
         _lastAppearance = appearance;
         var (original, translation) = style.FontSizes;
+        UiHelpers.SetFontWeight(_original, style.Weight);
         _original.SetTextSize(ComplexUnitType.Sp, original);
         _translation.SetTextSize(ComplexUnitType.Sp, translation);
         _original.OutlineEnabled = _translation.OutlineEnabled = !style.Capsule;
@@ -238,11 +244,19 @@ internal sealed class DesktopLyricsOverlay
         _panel.SetPadding(padding, Dp(6), padding, Dp(6));
     }
 
-    private void Show(string original, string? translation)
+    private void Show(PlaybackViewState state, string original, string? translation)
     {
         SetAnchorMode(false);
         ApplyAppearance(false);
         SetText(original, translation);
+        var style = _settings.FreeStyle;
+        _original.Visibility = style.Karaoke ? ViewStates.Gone : ViewStates.Visible;
+        _smartOriginal.Visibility = style.Karaoke ? ViewStates.Visible : ViewStates.Gone;
+        if (style.Karaoke)
+        {
+            _smartOriginal.ApplyRowStyle(style.FontSp, style, false);
+            _smartOriginal.SetLine(StatusBarLine.Original(state) with { EstimateHighlight = true }, _elapsed);
+        }
         var locked = _settings.DesktopLyricsPositionLocked;
         _panel.LongClickable = !locked;
         _layout.Flags = locked ? BaseWindowFlags | WindowManagerFlags.NotTouchable : BaseWindowFlags;
@@ -326,10 +340,10 @@ internal sealed class DesktopLyricsOverlay
         var fallback = _settings.SmartFallbackFor(atScreenTop, landscape);
         var style = _settings.SmartStyle;
         var (primary, secondary) = style.FontSizes;
-        _smartOriginal.SetLine(StatusBarLine.Original(state), _elapsed);
+        var line = StatusBarLine.Original(state) with { EstimateHighlight = style.Karaoke };
         if (!string.IsNullOrWhiteSpace(translation))
         {
-            _smartTranslation.ApplySmartStyle(secondary, style.Capsule, true);
+            _smartTranslation.ApplyRowStyle(secondary, style, true);
             _smartTranslation.SetLine(new StatusBarLine(translation, state.LineSpanSeconds), _elapsed);
         }
 
@@ -338,6 +352,7 @@ internal sealed class DesktopLyricsOverlay
             _smartTranslation.Visibility = stage == SmartStage.Bilingual ? ViewStates.Visible : ViewStates.Gone;
             if (stage == SmartStage.StatusBar)
             {
+                _host.Alpha = 1f;
                 _lastAppearance = null;
                 _panel.Background = null;
                 _panel.SetPadding(0, 0, 0, 0);
@@ -352,15 +367,29 @@ internal sealed class DesktopLyricsOverlay
                 int v = Dp(compact ? 2 : 6);
                 _panel.SetPadding(Dp(12), v, Dp(12), v);
                 _panel.SetMinimumHeight(Dp(compact ? 20 : 30));
-                _smartOriginal.ApplySmartStyle(compact ? Math.Clamp(primary - 3, 12, 14) : primary,
-                    style.Capsule, false);
+                _smartOriginal.ApplyRowStyle(compact ? Math.Clamp(primary - 3, 10, 14) : primary, style, false);
+                _smartOriginal.SetLine(line, _elapsed);
             }
             return MeasureHeight(candidateWidth);
         }
 
-        var placement = layoutArea.Choose(page.Obstacles,
+        var bilingual = !string.IsNullOrWhiteSpace(translation);
+        var candidate = layoutArea.Choose(page.Obstacles,
             sameWindow && _stage != SmartStage.StatusBar ? _anchorTargetY : null,
-            !string.IsNullOrWhiteSpace(translation), fallback, Measure);
+            bilingual, fallback, Measure);
+        var retain = sameWindow && candidate != _placement && candidate.Stage != SmartStage.Hidden
+            && layoutArea.CanRetain(_placement, page.Obstacles, bilingual, fallback);
+        var placement = _stability.Resolve(_placement, candidate, retain, global::Android.OS.SystemClock.UptimeMillis(),
+            DesktopLyricsAccessibilityService.LastScrollIn(page.WindowId),
+            DesktopLyricsAccessibilityService.IsListWindow(page.WindowId));
+        _panel.RemoveCallbacks(_recheck);
+        if (_stability.DelayMs > 0)
+        {
+            // Choose measured the proposed style. Restore the still-visible one.
+            Measure(placement.Stage, placement.Width);
+            _panel.PostDelayed(_recheck, _stability.DelayMs);
+        }
+        _placement = placement;
         var (stage, x, y, width, height) = placement;
         if (global::Android.Util.Log.IsLoggable("LyrxAnchor", LogPriority.Debug))
             global::Android.Util.Log.Debug("LyrxAnchor", $"place stage={stage} x={x} y={y} w={width} height={height}");
@@ -431,6 +460,8 @@ internal sealed class DesktopLyricsOverlay
 
     private void CancelAnchorAnimation()
     {
+        _panel.RemoveCallbacks(_recheck);
+        _stability.Reset();
         _anchorAnimator.Cancel();
         _anchorTargetY = null;
         _anchorWindowId = null;

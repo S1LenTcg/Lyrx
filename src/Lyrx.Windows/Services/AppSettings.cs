@@ -32,6 +32,7 @@ public sealed class AppSettings
         set => _playbackHideDelaySeconds = PlaybackHideDelays.Contains(value) ? value : 5;
     }
     public string ClassicBackgroundMode { get; set; } = "dynamic";
+    public bool ClassicUseLegacyPalette { get; set; }
     public string? ClassicLyricsFont { get; set; }
     public string LyricShareStyle { get; set; } = "spotify";
     public string LyricShareBackgroundMode { get; set; } = "gradient";
